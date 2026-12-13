@@ -4,7 +4,7 @@ import Observation
 /// 把纯逻辑的 Pond 接到界面、声音和震动上。
 @Observable
 final class GameModel {
-    enum Phase { case title, playing, over }
+    enum Phase { case title, levels, playing, over, won, lost }
 
     var phase: Phase = .title
     var score = 0
@@ -18,6 +18,22 @@ final class GameModel {
         didSet { synth.muted = muted; UserDefaults.standard.set(muted, forKey: "ripple.muted") }
     }
 
+    // 闯关
+    /// 每关拿到的最多星数（0 = 没过）
+    var stars: [Int] = {
+        let saved = UserDefaults.standard.array(forKey: "ripple.stars") as? [Int] ?? []
+        return (0..<Chapters.all.count).map { $0 < saved.count ? saved[$0] : 0 }
+    }()
+    var current: LevelSpec?
+    var lastStars = 0
+    var loseReason = ""
+    var goalLine = ""        // 「合出 1 颗「光」  0/1」
+    var limitLine = ""       // 「水波 5」或「0:32」
+
+    var totalStars: Int { stars.reduce(0, +) }
+    func unlocked(_ i: Int) -> Bool { i == 0 || stars[i - 1] > 0 }
+    var hasNext: Bool { (current?.id ?? -1) + 1 < Chapters.all.count }
+
     let pond = Pond()
     let synth = Synth()
     let haptics = Haptics()
@@ -27,11 +43,35 @@ final class GameModel {
 
     init() { synth.muted = muted }
 
+    /// 无尽模式
     func start() {
+        current = nil
+        begin()
+    }
+
+    func startLevel(_ i: Int) {
+        guard i >= 0, i < Chapters.all.count else { return }
+        current = Chapters.all[i]
+        begin()
+    }
+
+    /// 中途退出：停下这一局，回到选关或首页
+    func quit() {
+        pond.stop(); hold = nil; banner = nil
+        phase = current == nil ? .title : .levels
+    }
+
+    func nextLevel() { startLevel((current?.id ?? -1) + 1) }
+    func retry() { if let c = current { startLevel(c.id) } else { start() } }
+
+    private func begin() {
         synth.resume(); haptics.prepare()
-        pond.start()
+        pond.start(level: current)
         score = 0; maxLevel = 0; newRecord = false; banner = nil
+        goalLine = ""; limitLine = ""
+        updateLines()
         phase = .playing
+        if let c = current { flash(c.goalText) }
     }
 
     /// 每帧在画布里调用。只在数值变化时才改可观察属性，并推迟到下一轮，避免在绘制中改状态。
@@ -42,6 +82,7 @@ final class GameModel {
         let events = pond.events
         pond.events.removeAll()
         var newScore: Int?, newMax: Int?, show: String?, ended = false, newCollect: Int?
+        var won: Int?, lost: String?
         for e in events {
             switch e {
             case .spawn: synth.spawn()
@@ -55,8 +96,10 @@ final class GameModel {
                 if l < Palette.names.count && l > collected && l > (newCollect ?? 0) { newCollect = l }
             case .moon: synth.moon(); haptics.moon()
             case .bump(let v): synth.bump(v); haptics.bump(v)
-            case .newLevel(let l): if show == nil { show = "本局新颜色：\(Palette.names[l])" }
+            case .newLevel(let l): if show == nil && current == nil { show = "本局新颜色：\(Palette.names[l])" }
             case .over: synth.over(); haptics.over(); ended = true
+            case .won(let s): synth.moon(); haptics.moon(); won = s
+            case .lost(let r): synth.over(); haptics.over(); lost = r
             }
         }
         if pond.score != score { newScore = pond.score }
@@ -66,16 +109,41 @@ final class GameModel {
             show = "第一次合出「\(Palette.names[n])」！"
             synth.moon(); haptics.moon()
         }
-        guard newScore != nil || newMax != nil || show != nil || ended || newCollect != nil else { return }
+        let (g, l) = lines()
+        let linesChanged = g != goalLine || l != limitLine
+        guard newScore != nil || newMax != nil || show != nil || ended || newCollect != nil
+                || won != nil || lost != nil || linesChanged else { return }
         let finalScore = pond.score
         DispatchQueue.main.async { [self] in
             if let s = newScore { score = s }
             if let m = newMax { maxLevel = m }
+            if linesChanged { goalLine = g; limitLine = l }
             if let n = newCollect, n > collected { collected = n; UserDefaults.standard.set(n, forKey: "ripple.collected") }
             if let s = show { flash(s) }
             if ended { finish(finalScore) }
+            if let s = won { finishLevel(stars: s) }
+            if let r = lost { loseReason = r; after { self.phase = .lost } }
         }
     }
+
+    private func lines() -> (String, String) {
+        guard let c = current else { return ("", "") }
+        let (done, need) = pond.goalProgress
+        let goal: String
+        switch c.goal {
+        case .survive: goal = c.goalText
+        default: goal = "\(c.goalText)  \(done)/\(need)"
+        }
+        var limit = ""
+        if let t = pond.tapsLeft { limit = "水波 \(t)" }
+        if let s = pond.timeLeft {
+            let n = Int(s.rounded(.up))
+            limit = String(format: "%d:%02d", n / 60, n % 60)
+        }
+        return (goal, limit)
+    }
+
+    private func updateLines() { (goalLine, limitLine) = lines() }
 
     func touchDown(_ p: CGPoint) {
         guard phase == .playing else { return }
@@ -92,8 +160,14 @@ final class GameModel {
         bannerToken += 1
         let token = bannerToken
         withAnimation(.spring(duration: 0.25)) { banner = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [self] in
             if token == bannerToken { withAnimation(.easeOut(duration: 0.3)) { banner = nil } }
+        }
+    }
+
+    private func after(_ change: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            withAnimation(.easeOut(duration: 0.35)) { change() }
         }
     }
 
@@ -103,8 +177,16 @@ final class GameModel {
             best = final; newRecord = true
             UserDefaults.standard.set(best, forKey: "ripple.best")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
-            withAnimation(.easeOut(duration: 0.35)) { phase = .over }
+        after { self.phase = .over }
+    }
+
+    private func finishLevel(stars s: Int) {
+        guard let c = current else { return }
+        lastStars = s
+        if s > stars[c.id] {
+            stars[c.id] = s
+            UserDefaults.standard.set(stars, forKey: "ripple.stars")
         }
+        after { self.phase = .won }
     }
 }
