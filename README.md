@@ -29,3 +29,7 @@ swiftc -O Ripple/Game/*.swift tools/pond_sim/main.swift -o /tmp/pond_sim && /tmp
 ```
 
 当前参数下，随机乱点平均约 110 秒结束。
+
+## 更新记录
+
+- **第一批可玩性**：合成冲击波（合成时推开周围水滴，可能撞出连锁合成）；彩虹滴（碰到谁谁升一级，20 秒后偶尔出现，连击 6 次也奖励一颗）；颜色收集（标题页显示历史上合到过的颜色，第一次合出新颜色时庆祝）。参数在 `Tuning` 里：`comboWindow`、`wildChance`、`wildComboReward`、`shockStrength`、`shockRadius`。

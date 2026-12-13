@@ -10,6 +10,12 @@ enum Tuning {
     static let holdFull = 0.7             // 按住 0.7 秒水波最大
     static let waterDrag = 1.6            // 水的阻力（越大停得越快）
     static let startDrops = 9
+    static let comboWindow = 0.7          // 两次合成间隔小于这个秒数算连击
+    static let wildChance = 0.02          // 20 秒后每次出生有 2% 是彩虹滴
+    static let wildComboReward = 6        // 一串连击达到 6 次，奖励一颗彩虹滴
+    /// 合成冲击波：第 l 级合成时推开周围水滴的力度和范围（u 倍）
+    static func shockStrength(_ l: Int) -> Double { 120 + 25 * Double(l) }
+    static func shockRadius(_ l: Int) -> Double { 70 + 12 * Double(l) }
     /// 第 l 级水滴的半径。u = 屏幕宽 / 375。
     static func radius(_ l: Int, u: Double) -> Double { u * (16 + 5.4 * Double(l)) }
     /// 两次出生之间的秒数，随时间变快。
@@ -26,6 +32,7 @@ final class Drop {
     var phase: Double = .random(in: 0..<6)
     var age: Double = 0
     var dead = false
+    var wild = false       // 彩虹滴：碰到任何颜色都让它升一级
     var hitBy = Set<Int>()
     init(id: Int, level: Int, x: Double, y: Double, r: Double, targetR: Double) {
         self.id = id; self.level = level; self.x = x; self.y = y; self.r = r; self.targetR = targetR
@@ -39,6 +46,7 @@ struct Wave {
     let maxRadius: Double
     let strength: Double
     let power: Double      // 0…1，按住多久
+    var fromMerge = false  // 合成冲击波（不是手指点的）
 }
 
 struct Particle {
@@ -57,6 +65,8 @@ enum PondEvent {
     case ripple(power: Double)
     case denied
     case merge(level: Int, combo: Int)
+    case wildSpawn
+    case wildUse(level: Int)
     case moon
     case bump(speed: Double)
     case newLevel(Int)
@@ -85,6 +95,7 @@ final class Pond {
     private var nextID = 0
     private var spawnTimer = 0.0
     private var comboTimer = 0.0
+    private var wildGiven = false   // 这一串连击是否已经奖励过彩虹滴
 
     func layout(width: Double, height: Double, top: Double, bottom: Double) {
         guard width > 0, height > 0 else { return }
@@ -107,7 +118,7 @@ final class Pond {
 
     func start() {
         drops = []; waves = []; particles = []; texts = []; events = []
-        score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0
+        score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0; wildGiven = false
         maxLevel = 0; charges = Tuning.maxCharges; chargeProgress = 0; shake = 0
         for _ in 0..<Tuning.startDrops { spawn() }
         for d in drops { d.r = d.targetR }
@@ -159,7 +170,7 @@ final class Pond {
         return d
     }
 
-    private func spawn() {
+    private func spawn(forceWild: Bool = false) {
         let p = Double.random(in: 0..<1)
         let cap = time > 40 ? 3 : 2
         var l = p < 0.55 ? 0 : (p < 0.85 ? 1 : min(2, cap - 1))
@@ -173,9 +184,11 @@ final class Pond {
             for d in drops { m = min(m, hypot(d.x - x, d.y - y) - d.r - r) }
             if m > bestGap { bestGap = m; best = (x, y) }
         }
-        make(level: l, x: best.0, y: best.1, born: true)
-        particles.append(Particle(x: best.0, y: best.1, vx: r * 2.2, vy: 0, life: 0.45, level: l, size: 0, ring: true))
-        events.append(.spawn)
+        let wild = forceWild || (time > 20 && Double.random(in: 0..<1) < Tuning.wildChance)
+        let d = make(level: wild ? 0 : l, x: best.0, y: best.1, born: true)
+        d.wild = wild
+        particles.append(Particle(x: best.0, y: best.1, vx: d.targetR * 2.2, vy: 0, life: 0.45, level: wild ? -1 : l, size: 0, ring: true))
+        events.append(wild ? .wildSpawn : .spawn)
     }
 
     private func step(_ dt: Double) {
@@ -240,7 +253,10 @@ final class Pond {
                 let dist = max(0.01, hypot(dx, dy))
                 let overlap = a.r + b.r - dist
                 if overlap > 0 {
-                    if a.level == b.level && a.age > 0.25 && b.age > 0.25 { merge(a, b); break }
+                    if a.age > 0.25 && b.age > 0.25 {
+                        if a.wild != b.wild { upgrade(a.wild ? b : a, wild: a.wild ? a : b); break }
+                        if !a.wild && a.level == b.level { merge(a, b); break }
+                    }
                     let nx = dx / dist, ny = dy / dist
                     let ma = a.r * a.r, mb = b.r * b.r, tot = ma + mb
                     a.x -= nx * overlap * mb / tot; a.y -= ny * overlap * mb / tot
@@ -262,7 +278,8 @@ final class Pond {
         tickEffects(dt)
 
         comboTimer -= dt
-        if comboTimer <= 0 { combo = 0 }
+        if comboTimer <= 0 { combo = 0; wildGiven = false }
+        if combo >= Tuning.wildComboReward && !wildGiven { wildGiven = true; spawn(forceWild: true) }
 
         // 危险判定
         if fill > Tuning.fillLimit { danger += dt } else { danger = max(0, danger - dt * 2) }
@@ -283,14 +300,26 @@ final class Pond {
         texts.removeAll { $0.t >= 0.9 }
     }
 
+    /// 彩虹滴碰到普通水滴：普通水滴原地升一级
+    private func upgrade(_ target: Drop, wild: Drop) {
+        wild.dead = true; target.dead = true
+        burst(x: wild.x, y: wild.y, level: -1, count: 14)
+        events.append(.wildUse(level: target.level + 1))
+        produce(level: target.level + 1, from: target.level, x: target.x, y: target.y, vx: target.vx, vy: target.vy, r: target.r)
+    }
+
     private func merge(_ a: Drop, _ b: Drop) {
         a.dead = true; b.dead = true
-        let l = a.level + 1
         let ma = a.r * a.r, mb = b.r * b.r
         let x = (a.x * ma + b.x * mb) / (ma + mb), y = (a.y * ma + b.y * mb) / (ma + mb)
-        combo += 1; comboTimer = 1.1
+        produce(level: a.level + 1, from: a.level, x: x, y: y, vx: (a.vx + b.vx) / 2, vy: (a.vy + b.vy) / 2, r: max(a.r, b.r))
+    }
+
+    /// 在 (x, y) 生出第 l 级水滴（或两颗最高级相消），计分、冲击波、特效
+    private func produce(level l: Int, from: Int, x: Double, y: Double, vx: Double, vy: Double, r: Double) {
+        combo += 1; comboTimer = Tuning.comboWindow
         let pts = (1 << l) * max(1, combo)
-        burst(x: x, y: y, level: a.level, count: 10 + l * 2)
+        burst(x: x, y: y, level: from, count: 10 + l * 2)
         if l >= Tuning.levels {
             // 两颗最高级相碰：一起消失，大奖励
             score += pts * 4; shake = 0.4
@@ -299,8 +328,14 @@ final class Pond {
             events.append(.moon)
         } else {
             let d = make(level: l, x: x, y: y, born: false)
-            d.vx = (a.vx + b.vx) / 2; d.vy = (a.vy + b.vy) / 2
-            d.r = max(a.r, b.r); d.age = 0.1
+            d.vx = vx; d.vy = vy
+            d.r = r; d.age = 0.1
+            // 冲击波：把周围水滴推开，可能撞出连锁合成
+            nextID += 1
+            var w = Wave(id: nextID, x: x, y: y, maxRadius: u * Tuning.shockRadius(l), strength: u * Tuning.shockStrength(l), power: 0)
+            w.fromMerge = true
+            waves.append(w)
+            d.hitBy.insert(w.id)
             score += pts
             events.append(.merge(level: l, combo: combo))
             if l > maxLevel { maxLevel = l; if l >= 4 { events.append(.newLevel(l)) } }
