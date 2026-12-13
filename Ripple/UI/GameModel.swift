@@ -103,6 +103,10 @@ final class GameModel {
             case .ripple(let s): synth.ripple(s); haptics.ripple(s)
             case .denied: synth.denied(); haptics.denied()
             case .wildSpawn: synth.wildSpawn()
+            case .vortexSpawn: synth.vortexSpawn(); if show == nil { show = "漩涡出现了！点它" }
+            case .vortexStart: synth.vortexStart(); haptics.vortexStart()
+            case .vortexEnd: haptics.ripple(0.6)
+            case .vortexFade: break
             case .wildUse: synth.wildUse(); haptics.merge(level: 6, combo: 1)
             case .merge(let l, let c):
                 synth.merge(level: l, combo: c); haptics.merge(level: l, combo: c)

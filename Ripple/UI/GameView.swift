@@ -122,8 +122,11 @@ enum PondPainter {
             c.fill(circle(h.x, h.y, u * (10 + s * 10)), with: .color(.white.opacity(0.12)))
         }
 
+        // 正在转的漩涡（画在水滴下面）
+        for sw in pond.swirls { drawSwirl(&c, sw, u: u, t: t) }
+
         // 影子
-        for d in pond.drops {
+        for d in pond.drops where !d.vortex {
             c.fill(Path(ellipseIn: CGRect(x: d.x + d.r * 0.18 - d.r * 0.98, y: d.y + d.r * 0.32 - d.r * 0.9,
                                           width: d.r * 1.96, height: d.r * 1.8)),
                    with: .color(Color(red: 0, green: 0.08, blue: 0.1, opacity: 0.28)))
@@ -137,6 +140,7 @@ enum PondPainter {
             let body = circle(d.x, d.y, r)
             if d.wild { drawWild(&c, d, r: r, t: t); continue }
             if d.rock { drawRock(&c, d); continue }
+            if d.vortex { drawVortexItem(&c, d, t: t); continue }
             c.fill(body, with: .radialGradient(
                 Gradient(stops: [.init(color: .white.opacity(0.95), location: 0),
                                  .init(color: Color(hex: hex), location: 0.28),
@@ -213,6 +217,46 @@ enum PondPainter {
         ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw, height: 3)), with: .color(.white.opacity(0.1)))
         let fc: Color = f > 0.85 ? Color(hex: Palette.warn) : f > 0.65 ? Color(hex: Palette.accent) : .white.opacity(0.7)
         ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw * f, height: 3)), with: .color(fc))
+    }
+
+    /// 漩涡道具：深色圆片 + 转动的白色螺旋，快消失时闪烁
+    private static func drawVortexItem(_ c: inout GraphicsContext, _ d: Drop, t: Double) {
+        let r = d.r
+        if r < 1 { return }
+        let blink = d.age > Tuning.vortexLife - 3 ? 0.55 + 0.45 * sin(t * 14) : 1
+        c.fill(circle(d.x, d.y, r * 1.35), with: .radialGradient(
+            Gradient(colors: [.white.opacity(0.18 * blink), .clear]),
+            center: CGPoint(x: d.x, y: d.y), startRadius: r * 0.6, endRadius: r * 1.35))
+        c.fill(circle(d.x, d.y, r), with: .color(Color(hex: 0x0A2F38, alpha: 0.9)))
+        var spiral = Path()
+        let turns = 2.2, steps = 40
+        for i in 0...steps {
+            let k = Double(i) / Double(steps)
+            let a = -t * 5 + k * turns * 2 * .pi
+            let p = CGPoint(x: d.x + cos(a) * r * 0.85 * k, y: d.y + sin(a) * r * 0.85 * k)
+            if i == 0 { spiral.move(to: p) } else { spiral.addLine(to: p) }
+        }
+        c.stroke(spiral, with: .color(.white.opacity(0.9 * blink)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+        c.stroke(circle(d.x, d.y, r), with: .color(.white.opacity(0.6 * blink)), lineWidth: 1.5)
+    }
+
+    /// 转起来的漩涡：几圈旋转的弧线，越到中心越亮
+    private static func drawSwirl(_ c: inout GraphicsContext, _ sw: Pond.Swirl, u: Double, t: Double) {
+        let R = Tuning.vortexRadius * u
+        let life = Tuning.vortexDuration
+        let k = min(1, sw.t / 0.3) * min(1, (life - sw.t) / 0.4)
+        let center = CGPoint(x: sw.x, y: sw.y)
+        c.fill(circle(sw.x, sw.y, R), with: .radialGradient(
+            Gradient(colors: [Color(hex: 0x041C22, alpha: 0.45 * k), .clear]),
+            center: center, startRadius: 0, endRadius: R))
+        for i in 0..<5 {
+            let rr = R * (0.25 + 0.17 * Double(i))
+            let a0 = -sw.t * (6 - Double(i)) + Double(i) * 1.3
+            var arc = Path()
+            arc.addArc(center: center, radius: rr, startAngle: .radians(a0), endAngle: .radians(a0 + 2.2), clockwise: false)
+            c.stroke(arc, with: .color(.white.opacity((0.55 - Double(i) * 0.08) * k)),
+                     style: StrokeStyle(lineWidth: 2.4 - Double(i) * 0.3, lineCap: .round))
+        }
     }
 
     /// 石头：哑光灰色，带一点青苔
@@ -528,7 +572,7 @@ private struct TitlePanel: View {
                 Text("让**同色**水滴撞在一起，\n就会合成更大的一颗。")
             }
             .font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
-            Text("按住久一点，水波更大。别让池塘挤满。\n彩虹滴碰到谁，谁就升一级。").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+            Text("按住久一点，水波更大。别让池塘挤满。\n彩虹滴碰到谁，谁就升一级。\n漩涡出现时点它一下，把周围的水滴卷到一起。").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
             VStack(spacing: 6) {
                 Dots(upTo: Palette.colors.count - 1, lit: model.collected)
                 Text("已收集 \(model.collected + 1) / \(Palette.colors.count) 种颜色").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)

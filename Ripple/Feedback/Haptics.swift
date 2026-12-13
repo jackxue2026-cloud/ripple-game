@@ -21,6 +21,12 @@ final class Haptics {
         guard enabled, Date().timeIntervalSince(lastBump) > 0.08 else { return }
         lastBump = Date(); soft.impactOccurred(intensity: min(0.5, v / 600))
     }
+    /// 漩涡转起来：一重一轻
+    func vortexStart() {
+        guard enabled else { return }
+        heavy.impactOccurred(intensity: 0.9)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.soft.impactOccurred(intensity: 0.6) }
+    }
     func moon() { guard enabled else { return }; note.notificationOccurred(.success) }
     func over() { guard enabled else { return }; note.notificationOccurred(.error) }
     func denied() { guard enabled else { return }; note.notificationOccurred(.warning) }
