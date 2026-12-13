@@ -2,12 +2,7 @@
 
 单指休闲小游戏：点一下水面激起水波，把漂浮的彩色水滴推到一起；同色相碰会合成更大一级（共 9 级）。按住越久水波越大。池塘挤满就结束，一局约一两分钟。
 
-仓库里有两个版本：
-
-| 目录 | 是什么 |
-|---|---|
-| `Ripple/`、`Ripple.xcodeproj` | **iPhone 原生 App**（Swift + SwiftUI，iOS 18 起），声音实时合成，带震动 |
-| `web/index.html` | 最早的网页试玩版，双击就能在浏览器里玩 |
+iPhone 原生 App（Swift + SwiftUI，iOS 18 起），声音实时合成，带震动。
 
 ## 装到 iPhone 上
 
@@ -34,7 +29,3 @@ swiftc -O Ripple/Game/*.swift tools/pond_sim/main.swift -o /tmp/pond_sim && /tmp
 ```
 
 当前参数下，随机乱点平均约 110 秒结束。
-
-## 网页版本地打开
-
-双击 `web/index.html` 即可。想用手机玩：在 `web/` 里运行 `python3 -m http.server 8080`，同一 Wi‑Fi 下手机打开 `http://电脑IP:8080`。
