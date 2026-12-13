@@ -1,0 +1,320 @@
+import Foundation
+
+/// 手感和难度参数都在这里。改数字就能调手感，不用动别处。
+enum Tuning {
+    static let levels = 9                 // 水滴一共 9 级
+    static let fillLimit = 0.40           // 水滴面积占池塘超过这个比例就进入危险
+    static let dangerSeconds = 3.2        // 危险持续这么久就结束
+    static let maxCharges = 3             // 水波最多存 3 次
+    static let chargeTime = 0.5           // 每 0.5 秒回 1 次
+    static let holdFull = 0.7             // 按住 0.7 秒水波最大
+    static let waterDrag = 1.6            // 水的阻力（越大停得越快）
+    static let startDrops = 9
+    /// 第 l 级水滴的半径。u = 屏幕宽 / 375。
+    static func radius(_ l: Int, u: Double) -> Double { u * (16 + 5.4 * Double(l)) }
+    /// 两次出生之间的秒数，随时间变快。
+    static func spawnGap(_ t: Double) -> Double { max(0.5, 1.25 - t * 0.009) }
+}
+
+final class Drop {
+    let id: Int
+    var level: Int
+    var x: Double, y: Double
+    var vx: Double = 0, vy: Double = 0
+    var r: Double          // 当前半径（带出生/合成动画）
+    var targetR: Double
+    var phase: Double = .random(in: 0..<6)
+    var age: Double = 0
+    var dead = false
+    var hitBy = Set<Int>()
+    init(id: Int, level: Int, x: Double, y: Double, r: Double, targetR: Double) {
+        self.id = id; self.level = level; self.x = x; self.y = y; self.r = r; self.targetR = targetR
+    }
+}
+
+struct Wave {
+    let id: Int
+    let x: Double, y: Double
+    var radius: Double = 0
+    let maxRadius: Double
+    let strength: Double
+    let power: Double      // 0…1，按住多久
+}
+
+struct Particle {
+    var x: Double, y: Double, vx: Double, vy: Double
+    var t: Double = 0
+    let life: Double
+    let level: Int         // 颜色用哪一级，-1 = 白色
+    let size: Double
+    let ring: Bool         // 圆环特效：vx 当作最大半径用
+}
+
+struct FloatText { var x: Double, y: Double; let text: String; var t: Double = 0; let level: Int }
+
+enum PondEvent {
+    case spawn
+    case ripple(power: Double)
+    case denied
+    case merge(level: Int, combo: Int)
+    case moon
+    case bump(speed: Double)
+    case newLevel(Int)
+    case over
+}
+
+/// 纯逻辑，不依赖 UIKit/SwiftUI，可以在任何平台跑和测试。
+final class Pond {
+    private(set) var width = 375.0, height = 812.0, u = 1.0
+    private(set) var top = 96.0, bottom = 772.0
+    private(set) var drops: [Drop] = []
+    private(set) var waves: [Wave] = []
+    private(set) var particles: [Particle] = []
+    private(set) var texts: [FloatText] = []
+    private(set) var score = 0
+    private(set) var running = false
+    private(set) var time = 0.0
+    private(set) var danger = 0.0
+    private(set) var combo = 0
+    private(set) var maxLevel = 0
+    private(set) var charges = Tuning.maxCharges
+    private(set) var chargeProgress = 0.0
+    private(set) var shake = 0.0
+    var events: [PondEvent] = []
+
+    private var nextID = 0
+    private var spawnTimer = 0.0
+    private var comboTimer = 0.0
+
+    func layout(width: Double, height: Double, top: Double, bottom: Double) {
+        guard width > 0, height > 0 else { return }
+        let first = drops.isEmpty
+        self.width = width; self.height = height
+        self.top = top; self.bottom = bottom
+        u = min(width, height * 0.62) / 375
+        for d in drops { d.targetR = Tuning.radius(d.level, u: u) }
+        if first && !running { seedIdle() }
+    }
+
+    /// 标题画面背景里慢慢漂的水滴
+    func seedIdle() {
+        drops = []
+        for _ in 0..<14 {
+            let d = make(level: Int.random(in: 0..<5), x: .random(in: 0...width), y: .random(in: top...bottom), born: false)
+            d.vx = .random(in: -20...20); d.vy = .random(in: -20...20)
+        }
+    }
+
+    func start() {
+        drops = []; waves = []; particles = []; texts = []; events = []
+        score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0
+        maxLevel = 0; charges = Tuning.maxCharges; chargeProgress = 0; shake = 0
+        for _ in 0..<Tuning.startDrops { spawn() }
+        for d in drops { d.r = d.targetR }
+        events.removeAll()
+        running = true
+    }
+
+    var fill: Double {
+        var a = 0.0
+        for d in drops { a += d.r * d.r }
+        return a * .pi / (width * max(1, bottom - top))
+    }
+
+    /// 手指抬起时调用。held = 按住了多少秒。
+    func release(x: Double, y: Double, held: Double) {
+        guard running else { return }
+        let s = min(1, held / Tuning.holdFull)
+        guard charges >= 1 else { shake = 0.25; events.append(.denied); return }
+        charges -= 1
+        nextID += 1
+        waves.append(Wave(id: nextID, x: x, y: y, maxRadius: u * (150 + 230 * s), strength: u * (230 + 330 * s), power: s))
+        events.append(.ripple(power: s))
+    }
+
+    func update(_ dt: Double) {
+        if running {
+            let n = 2
+            for _ in 0..<n { step(dt / Double(n)) }
+        } else {
+            for d in drops {
+                d.phase += dt
+                d.r += (d.targetR - d.r) * min(1, dt * 12)
+                d.x += d.vx * dt; d.y += d.vy * dt
+                if d.x < d.r || d.x > width - d.r { d.vx *= -1; d.x = min(max(d.x, d.r), width - d.r) }
+                if d.y < top + d.r || d.y > bottom - d.r { d.vy *= -1; d.y = min(max(d.y, top + d.r), bottom - d.r) }
+            }
+            tickEffects(dt)
+        }
+    }
+
+    // MARK: - 内部
+
+    @discardableResult
+    private func make(level: Int, x: Double, y: Double, born: Bool) -> Drop {
+        nextID += 1
+        let tr = Tuning.radius(level, u: u)
+        let d = Drop(id: nextID, level: level, x: x, y: y, r: born ? 0 : tr, targetR: tr)
+        drops.append(d)
+        return d
+    }
+
+    private func spawn() {
+        let p = Double.random(in: 0..<1)
+        let cap = time > 40 ? 3 : 2
+        var l = p < 0.55 ? 0 : (p < 0.85 ? 1 : min(2, cap - 1))
+        if cap > 2 && p > 0.96 { l += 1 }
+        let r = Tuning.radius(l, u: u)
+        var best = (width / 2, (top + bottom) / 2), bestGap = -Double.infinity
+        for _ in 0..<14 {
+            let x = Double.random(in: (r + 8)...max(r + 9, width - r - 8))
+            let y = Double.random(in: (top + r + 8)...max(top + r + 9, bottom - r - 8))
+            var m = Double.infinity
+            for d in drops { m = min(m, hypot(d.x - x, d.y - y) - d.r - r) }
+            if m > bestGap { bestGap = m; best = (x, y) }
+        }
+        make(level: l, x: best.0, y: best.1, born: true)
+        particles.append(Particle(x: best.0, y: best.1, vx: r * 2.2, vy: 0, life: 0.45, level: l, size: 0, ring: true))
+        events.append(.spawn)
+    }
+
+    private func step(_ dt: Double) {
+        time += dt
+        // 水波充能
+        if charges < Tuning.maxCharges {
+            chargeProgress += dt / Tuning.chargeTime
+            if chargeProgress >= 1 { chargeProgress = 0; charges += 1 }
+        } else { chargeProgress = 0 }
+
+        // 出生
+        spawnTimer -= dt
+        if spawnTimer <= 0 {
+            spawn()
+            if time > 50 && Double.random(in: 0..<1) < min(0.5, (time - 50) / 120) { spawn() }
+            spawnTimer = Tuning.spawnGap(time) * .random(in: 0.8...1.2)
+        }
+
+        // 水波推水滴：波前扫过时给一次冲量，越近越大
+        for i in waves.indices {
+            waves[i].radius += dt * u * (520 + 220 * waves[i].power)
+            let w = waves[i]
+            for d in drops where !d.hitBy.contains(w.id) {
+                let dx = d.x - w.x, dy = d.y - w.y
+                let dist = max(0.01, hypot(dx, dy))
+                if dist - d.r <= w.radius {
+                    d.hitBy.insert(w.id)
+                    let f = max(0, 1 - dist / w.maxRadius)
+                    if f <= 0 { continue }
+                    let k = w.strength * f * f * (1.35 - Double(d.level) * 0.05)
+                    d.vx += dx / dist * k; d.vy += dy / dist * k
+                }
+            }
+        }
+        waves.removeAll { $0.radius >= $0.maxRadius * 1.15 }
+
+        // 移动 + 碰墙
+        let drag = exp(-Tuning.waterDrag * dt)
+        for d in drops {
+            d.age += dt; d.phase += dt
+            d.r += (d.targetR - d.r) * min(1, dt * 12)
+            d.vx *= drag; d.vy *= drag
+            d.vx += sin(d.phase * 0.7 + d.y * 0.01) * u * 3 * dt
+            d.vy += cos(d.phase * 0.6 + d.x * 0.01) * u * 3 * dt
+            d.x += d.vx * dt; d.y += d.vy * dt
+            if d.x < d.r { d.x = d.r; d.vx = abs(d.vx) * 0.6 }
+            if d.x > width - d.r { d.x = width - d.r; d.vx = -abs(d.vx) * 0.6 }
+            if d.y < top + d.r { d.y = top + d.r; d.vy = abs(d.vy) * 0.6 }
+            if d.y > bottom - d.r { d.y = bottom - d.r; d.vy = -abs(d.vy) * 0.6 }
+        }
+
+        // 相碰：同色合成，异色弹开
+        var i = 0
+        while i < drops.count {
+            let a = drops[i]
+            if a.dead { i += 1; continue }
+            var j = i + 1
+            while j < drops.count {
+                let b = drops[j]
+                if b.dead { j += 1; continue }
+                let dx = b.x - a.x, dy = b.y - a.y
+                let dist = max(0.01, hypot(dx, dy))
+                let overlap = a.r + b.r - dist
+                if overlap > 0 {
+                    if a.level == b.level && a.age > 0.25 && b.age > 0.25 { merge(a, b); break }
+                    let nx = dx / dist, ny = dy / dist
+                    let ma = a.r * a.r, mb = b.r * b.r, tot = ma + mb
+                    a.x -= nx * overlap * mb / tot; a.y -= ny * overlap * mb / tot
+                    b.x += nx * overlap * ma / tot; b.y += ny * overlap * ma / tot
+                    let rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+                    if rv < 0 {
+                        let imp = -1.7 * rv / tot
+                        a.vx -= imp * mb * nx; a.vy -= imp * mb * ny
+                        b.vx += imp * ma * nx; b.vy += imp * ma * ny
+                        if -rv > 60 { events.append(.bump(speed: -rv)) }
+                    }
+                }
+                j += 1
+            }
+            i += 1
+        }
+        drops.removeAll { $0.dead }
+
+        tickEffects(dt)
+
+        comboTimer -= dt
+        if comboTimer <= 0 { combo = 0 }
+
+        // 危险判定
+        if fill > Tuning.fillLimit { danger += dt } else { danger = max(0, danger - dt * 2) }
+        if danger > Tuning.dangerSeconds { running = false; events.append(.over) }
+        if shake > 0 { shake -= dt }
+    }
+
+    private func tickEffects(_ dt: Double) {
+        for k in particles.indices {
+            particles[k].t += dt
+            if !particles[k].ring {
+                particles[k].x += particles[k].vx * dt; particles[k].y += particles[k].vy * dt
+                particles[k].vx *= 0.94; particles[k].vy *= 0.94
+            }
+        }
+        particles.removeAll { $0.t >= $0.life }
+        for k in texts.indices { texts[k].t += dt; texts[k].y -= dt * 40 }
+        texts.removeAll { $0.t >= 0.9 }
+    }
+
+    private func merge(_ a: Drop, _ b: Drop) {
+        a.dead = true; b.dead = true
+        let l = a.level + 1
+        let ma = a.r * a.r, mb = b.r * b.r
+        let x = (a.x * ma + b.x * mb) / (ma + mb), y = (a.y * ma + b.y * mb) / (ma + mb)
+        combo += 1; comboTimer = 1.1
+        let pts = (1 << l) * max(1, combo)
+        burst(x: x, y: y, level: a.level, count: 10 + l * 2)
+        if l >= Tuning.levels {
+            // 两颗最高级相碰：一起消失，大奖励
+            score += pts * 4; shake = 0.4
+            particles.append(Particle(x: x, y: y, vx: u * 260, vy: 0, life: 0.9, level: -1, size: 0, ring: true))
+            texts.append(FloatText(x: x, y: y, text: "+\(pts * 4)", level: -1))
+            events.append(.moon)
+        } else {
+            let d = make(level: l, x: x, y: y, born: false)
+            d.vx = (a.vx + b.vx) / 2; d.vy = (a.vy + b.vy) / 2
+            d.r = max(a.r, b.r); d.age = 0.1
+            score += pts
+            events.append(.merge(level: l, combo: combo))
+            if l > maxLevel { maxLevel = l; if l >= 4 { events.append(.newLevel(l)) } }
+            if l == 7 { events.append(.moon) }
+            texts.append(FloatText(x: x, y: y - d.targetR, text: "+\(pts)", level: l))
+        }
+    }
+
+    private func burst(x: Double, y: Double, level: Int, count: Int) {
+        for _ in 0..<count {
+            let ang = Double.random(in: 0..<(2 * .pi)), sp = u * .random(in: 60...240)
+            particles.append(Particle(x: x, y: y, vx: cos(ang) * sp, vy: sin(ang) * sp,
+                                      life: .random(in: 0.5...0.9), level: level, size: u * .random(in: 2...5), ring: false))
+        }
+        particles.append(Particle(x: x, y: y, vx: u * 70, vy: 0, life: 0.5, level: level, size: 0, ring: true))
+    }
+}

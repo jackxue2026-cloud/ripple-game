@@ -1,0 +1,327 @@
+import SwiftUI
+
+extension Color {
+    init(hex: UInt32, alpha: Double = 1) {
+        self.init(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255, opacity: alpha)
+    }
+    /// 往黑色（a<0）或白色（a>0）混
+    init(hex: UInt32, shade a: Double) {
+        let f = a < 0 ? 0.0 : 255.0, p = abs(a)
+        func m(_ c: UInt32) -> Double { ((f - Double(c)) * p + Double(c)) / 255 }
+        self.init(.sRGB, red: m(hex >> 16 & 0xFF), green: m(hex >> 8 & 0xFF), blue: m(hex & 0xFF), opacity: 1)
+    }
+}
+
+private func levelColor(_ l: Int) -> UInt32 { l < 0 ? 0xFFFFFF : Palette.colors[min(l, Palette.colors.count - 1)] }
+
+struct GameView: View {
+    @State private var model = GameModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        GeometryReader { geo in
+            let inset = geo.safeAreaInsets
+            ZStack {
+                TimelineView(.animation) { timeline in
+                    Canvas { ctx, size in
+                        model.pond.layout(width: Double(size.width), height: Double(size.height),
+                                          top: Double(inset.top) + 84, bottom: Double(size.height - max(inset.bottom, 12)) - 26)
+                        model.frame(at: timeline.date)
+                        PondPainter.draw(model: model, in: &ctx, size: size, date: timeline.date,
+                                         chargeY: Double(size.height - max(inset.bottom, 12)) - 8)
+                    }
+                }
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { model.touchDown($0.location) }
+                        .onEnded { model.touchUp($0.location) }
+                )
+
+                HUD(model: model).padding(.top, 6)
+
+                if let b = model.banner {
+                    Text(b)
+                        .font(.system(size: 38, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color(hex: Palette.accent))
+                        .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .position(x: geo.size.width / 2, y: geo.size.height * 0.32)
+                        .allowsHitTesting(false)
+                }
+
+                if model.phase == .title { TitlePanel(model: model).transition(.opacity) }
+                if model.phase == .over { OverPanel(model: model).transition(.opacity) }
+            }
+        }
+        .onChange(of: scenePhase) { _, p in if p == .active { model.synth.resume() } }
+    }
+}
+
+// MARK: - 画布
+
+enum PondPainter {
+    static func draw(model: GameModel, in ctx: inout GraphicsContext, size: CGSize, date: Date, chargeY: Double) {
+        let pond = model.pond
+        let W = Double(size.width), H = Double(size.height), u = pond.u
+        let t = date.timeIntervalSinceReferenceDate
+
+        var c = ctx
+        if pond.shake > 0 {
+            c.translateBy(x: .random(in: -4...4) * pond.shake * 2, y: .random(in: -4...4) * pond.shake * 2)
+        }
+
+        // 水面底色
+        let full = Path(CGRect(x: -20, y: -20, width: W + 40, height: H + 40))
+        c.fill(full, with: .radialGradient(
+            Gradient(colors: Palette.background.map { Color(hex: $0) }),
+            center: CGPoint(x: W * 0.5, y: H * 0.35), startRadius: 0, endRadius: max(W, H) * 0.8))
+
+        // 慢慢移动的水下光斑
+        c.drawLayer { l in
+            l.blendMode = .plusLighter
+            for i in 0..<5 {
+                let d = Double(i)
+                let cx = W * (0.5 + 0.4 * sin(t * 0.13 + d * 1.7)), cy = H * (0.5 + 0.38 * cos(t * 0.11 + d * 2.3))
+                let rr = max(W, H) * (0.25 + 0.05 * d)
+                l.fill(Path(CGRect(x: 0, y: 0, width: W, height: H)), with: .radialGradient(
+                    Gradient(colors: [Color(red: 0.47, green: 0.9, blue: 0.94, opacity: 0.05), .clear]),
+                    center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: rr))
+            }
+        }
+
+        // 池塘上沿
+        var line = Path(); line.move(to: CGPoint(x: 14, y: pond.top - 0.5)); line.addLine(to: CGPoint(x: W - 14, y: pond.top - 0.5))
+        c.stroke(line, with: .color(.white.opacity(0.07)), lineWidth: 1)
+
+        // 水波
+        for w in pond.waves {
+            let k = 1 - w.radius / (w.maxRadius * 1.15)
+            for j in 0..<3 {
+                let R = w.radius - Double(j) * u * 14
+                if R <= 0 { continue }
+                c.stroke(circle(w.x, w.y, R), with: .color(Color(red: 0.86, green: 0.98, blue: 1, opacity: k * (0.55 - Double(j) * 0.17))),
+                         lineWidth: (2.6 - Double(j) * 0.7) * u * (1 + w.power * 0.5))
+            }
+        }
+
+        // 按住时的蓄力圈
+        if let h = model.hold, pond.running {
+            let s = min(1, Date().timeIntervalSince(h.start) / Tuning.holdFull)
+            var arc = Path()
+            arc.addArc(center: CGPoint(x: h.x, y: h.y), radius: u * (16 + s * 30), startAngle: .degrees(-90),
+                       endAngle: .degrees(-90 + 360 * max(0.001, s)), clockwise: false)
+            c.stroke(arc, with: .color(.white.opacity(0.25 + s * 0.4)), lineWidth: 2)
+            c.fill(circle(h.x, h.y, u * (10 + s * 10)), with: .color(.white.opacity(0.12)))
+        }
+
+        // 影子
+        for d in pond.drops {
+            c.fill(Path(ellipseIn: CGRect(x: d.x + d.r * 0.18 - d.r * 0.98, y: d.y + d.r * 0.32 - d.r * 0.9,
+                                          width: d.r * 1.96, height: d.r * 1.8)),
+                   with: .color(Color(red: 0, green: 0.08, blue: 0.1, opacity: 0.28)))
+        }
+
+        // 水滴
+        for d in pond.drops {
+            let hex = levelColor(d.level)
+            let r = d.r * (1 + 0.025 * sin(d.phase * 3))
+            if r < 0.5 { continue }
+            let body = circle(d.x, d.y, r)
+            c.fill(body, with: .radialGradient(
+                Gradient(stops: [.init(color: .white.opacity(0.95), location: 0),
+                                 .init(color: Color(hex: hex), location: 0.28),
+                                 .init(color: Color(hex: hex, shade: -0.28), location: 1)]),
+                center: CGPoint(x: d.x - r * 0.35, y: d.y - r * 0.4), startRadius: r * 0.1, endRadius: r * 1.25))
+            c.stroke(body, with: .color(.white.opacity(0.35)), lineWidth: 1)
+            if d.level > 0 {
+                for k in 1...min(d.level, 4) {
+                    c.stroke(circle(d.x, d.y, r * (1 - Double(k) * 0.14)), with: .color(.black.opacity(0.14)), lineWidth: 1.2)
+                }
+            }
+            var hl = c
+            hl.translateBy(x: d.x - r * 0.38, y: d.y - r * 0.45)
+            hl.rotate(by: .radians(-0.6))
+            hl.fill(Path(ellipseIn: CGRect(x: -r * 0.22, y: -r * 0.13, width: r * 0.44, height: r * 0.26)), with: .color(.white.opacity(0.8)))
+            if d.level >= 7 {
+                c.drawLayer { l in
+                    l.blendMode = .plusLighter
+                    l.fill(circle(d.x, d.y, r * 1.8), with: .radialGradient(
+                        Gradient(colors: [.white.opacity(0.25), .clear]),
+                        center: CGPoint(x: d.x, y: d.y), startRadius: r * 0.8, endRadius: r * 1.8))
+                }
+            }
+        }
+
+        // 粒子和圆环
+        for p in pond.particles {
+            let k = 1 - p.t / p.life
+            let col = Color(hex: levelColor(p.level))
+            if p.ring {
+                c.stroke(circle(p.x, p.y, p.vx * (1 - k * k) + 2), with: .color(col.opacity(k * 0.7)), lineWidth: 2 * k + 0.5)
+            } else {
+                c.fill(circle(p.x, p.y, p.size * k + 0.3), with: .color(col.opacity(k)))
+            }
+        }
+
+        // 飘字
+        for tx in pond.texts {
+            let txt = Text(tx.text).font(.system(size: 18 * u, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color(hex: levelColor(tx.level)).opacity(1 - tx.t / 0.9))
+            c.draw(txt, at: CGPoint(x: tx.x, y: tx.y))
+        }
+
+        guard pond.running else { return }
+
+        // 危险时四周泛红
+        if pond.danger > 0 {
+            let a = min(0.55, 0.15 + pond.danger * 0.12)
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: W, height: H)), with: .radialGradient(
+                Gradient(stops: [.init(color: .clear, location: 0.55), .init(color: Color(hex: 0xFF5064, alpha: a), location: 1)]),
+                center: CGPoint(x: W / 2, y: H / 2), startRadius: 0, endRadius: max(W, H) * 0.62))
+        }
+
+        // 水波次数
+        for i in 0..<Tuning.maxCharges {
+            let x = W / 2 + Double(i - 1) * 18
+            ctx.fill(circle(x, chargeY, 4.5), with: .color(.white.opacity(i < pond.charges ? 0.9 : 0.18)))
+            if i == pond.charges && pond.chargeProgress > 0 {
+                var a = Path()
+                a.addArc(center: CGPoint(x: x, y: chargeY), radius: 6.5, startAngle: .degrees(-90),
+                         endAngle: .degrees(-90 + 360 * pond.chargeProgress), clockwise: false)
+                ctx.stroke(a, with: .color(.white.opacity(0.6)), lineWidth: 1.5)
+            }
+        }
+
+        // 池塘有多满
+        let f = min(1, pond.fill / Tuning.fillLimit), mw = min(160, W * 0.4)
+        ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw, height: 3)), with: .color(.white.opacity(0.1)))
+        let fc: Color = f > 0.85 ? Color(hex: Palette.warn) : f > 0.65 ? Color(hex: Palette.accent) : .white.opacity(0.7)
+        ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw * f, height: 3)), with: .color(fc))
+    }
+
+    private static func circle(_ x: Double, _ y: Double, _ r: Double) -> Path {
+        Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+    }
+}
+
+// MARK: - 文字层
+
+private let dim = Color.white.opacity(0.62)
+
+private struct HUD: View {
+    let model: GameModel
+    var body: some View {
+        VStack {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(model.score)")
+                        .font(.system(size: 44, weight: .semibold, design: .rounded))
+                        .contentTransition(.numericText())
+                        .animation(.snappy, value: model.score)
+                    if model.maxLevel > 0 {
+                        Text("最大：\(Palette.names[model.maxLevel])").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                    }
+                }
+                .opacity(model.phase == .title ? 0 : 1)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button { model.muted.toggle() } label: {
+                        Image(systemName: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 16)).frame(width: 40, height: 40)
+                            .background(.white.opacity(0.08), in: Circle())
+                    }
+                    .foregroundStyle(.white.opacity(model.muted ? 0.5 : 1))
+                    .accessibilityLabel(model.muted ? "打开声音" : "关闭声音")
+                    Text("最高 \(model.best)").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                }
+            }
+            .padding(.horizontal, 20)
+            Spacer()
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+private struct Dots: View {
+    let upTo: Int
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(0...upTo, id: \.self) { l in
+                Circle()
+                    .fill(RadialGradient(colors: [.white.opacity(0.9), Color(hex: Palette.colors[l]), Color(hex: Palette.colors[l], shade: -0.28)],
+                                         center: UnitPoint(x: 0.3, y: 0.28), startRadius: 0, endRadius: 10))
+                    .frame(width: 16, height: 16)
+            }
+        }
+    }
+}
+
+private struct Panel<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial).opacity(0.9)
+            Color(red: 0.02, green: 0.13, blue: 0.16).opacity(0.45)
+            VStack(spacing: 14) { content }
+                .multilineTextAlignment(.center)
+                .padding(24)
+                .frame(maxWidth: 340)
+        }
+        .ignoresSafeArea()
+        .foregroundStyle(.white)
+    }
+}
+
+private struct BigButton: View {
+    let title: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color(hex: 0x0B3A44))
+                .padding(.horizontal, 44).frame(minHeight: 52)
+                .background(Color(hex: 0xEAFCFF), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 14)
+    }
+}
+
+private struct TitlePanel: View {
+    let model: GameModel
+    var body: some View {
+        Panel {
+            Text("涟漪").font(.system(size: 64, weight: .semibold, design: .rounded)).tracking(6)
+            Group {
+                Text("点一下水面，激起一圈水波。\n水波会把水滴**推开**。")
+                Text("让**同色**水滴撞在一起，\n就会合成更大的一颗。")
+            }
+            .font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
+            Dots(upTo: Palette.colors.count - 1)
+            Text("按住久一点，水波更大。别让池塘挤满。").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+            BigButton(title: "开始") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
+        }
+    }
+}
+
+private struct OverPanel: View {
+    let model: GameModel
+    var body: some View {
+        Panel {
+            Text("池塘满了").font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
+            Text("\(model.score)").font(.system(size: 72, weight: .semibold, design: .rounded))
+            Text(model.newRecord ? "新纪录！" : "最高 \(model.best)")
+                .font(.system(size: 17, design: .rounded))
+                .foregroundStyle(model.newRecord ? Color(hex: Palette.accent) : dim)
+            HStack(spacing: 10) {
+                Text("合到了").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                Dots(upTo: model.maxLevel)
+            }
+            BigButton(title: "再来一局") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
+        }
+    }
+}
