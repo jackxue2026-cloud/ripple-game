@@ -47,6 +47,8 @@ struct GameView: View {
                         .font(.system(size: 38, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color(hex: Palette.accent))
                         .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
+                        .scaleEffect(model.bannerScale)
+                        .minimumScaleFactor(0.5).lineLimit(1).padding(.horizontal, 16)
                         .transition(.scale(scale: 0.85).combined(with: .opacity))
                         .position(x: geo.size.width / 2, y: geo.size.height * 0.32)
                         .allowsHitTesting(false)
@@ -178,6 +180,11 @@ enum PondPainter {
             c.draw(txt, at: CGPoint(x: tx.x, y: tx.y))
         }
 
+        // 大合成闪光
+        if pond.flash > 0 {
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: W, height: H)), with: .color(.white.opacity(pond.flash * 0.3)))
+        }
+
         guard pond.running else { return }
 
         // 危险时四周泛红
@@ -264,8 +271,8 @@ private struct HUD: View {
                             .font(.system(size: 44, weight: .semibold, design: .rounded))
                             .contentTransition(.numericText())
                             .animation(.snappy, value: model.score)
-                        if model.maxLevel > 0 {
-                            Text("最大：\(Palette.names[model.maxLevel])").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                        if model.phase == .playing {
+                            MissionList(missions: model.board.missions, done: model.board.completedThisRun, size: 13)
                         }
                     }
                 }
@@ -490,6 +497,27 @@ private struct LostPanel: View {
     }
 }
 
+private struct MissionList: View {
+    let missions: [Mission]
+    let done: Set<Int>
+    var size: CGFloat = 16
+    var body: some View {
+        VStack(alignment: .leading, spacing: size * 0.45) {
+            ForEach(missions, id: \.id) { m in
+                let ok = done.contains(m.id)
+                HStack(spacing: 8) {
+                    Image(systemName: ok ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(ok ? Color(hex: Palette.accent) : .white.opacity(0.45))
+                    Text(m.text)
+                        .strikethrough(ok, color: .white.opacity(0.5))
+                        .foregroundStyle(ok ? .white.opacity(0.55) : .white.opacity(0.85))
+                }
+                .font(.system(size: size, weight: .medium, design: .rounded))
+            }
+        }
+    }
+}
+
 private struct TitlePanel: View {
     let model: GameModel
     var body: some View {
@@ -506,8 +534,16 @@ private struct TitlePanel: View {
                 Text("已收集 \(model.collected + 1) / \(Palette.colors.count) 种颜色").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
             }
             .padding(.top, 4)
-            BigButton(title: "闯关") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .levels } }
-            TextButton(title: "无尽模式 · 最高 \(model.best)") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
+            if !model.board.missions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("本局任务 · 已完成 \(model.board.totalDone) 个").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
+                    MissionList(missions: model.board.missions, done: [])
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            BigButton(title: "开始") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
         }
     }
 }
@@ -526,6 +562,16 @@ private struct OverPanel: View {
                 Dots(upTo: model.maxLevel)
             }
             Text("颜色收集 \(model.collected + 1) / \(Palette.colors.count)").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
+            if !model.lastMissions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(model.lastCompleted.isEmpty ? "这局的任务" : "完成了 \(model.lastCompleted.count) 个任务，下一局换新的")
+                        .font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
+                    MissionList(missions: model.lastMissions, done: model.lastCompleted)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
             BigButton(title: "再来一局") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
             TextButton(title: "回首页") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .title } }
         }

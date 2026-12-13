@@ -13,6 +13,16 @@ final class GameModel {
     /// 历史上合到过的最高级（颜色收集），跨局保存
     var collected = UserDefaults.standard.object(forKey: "ripple.collected") as? Int ?? 0
     var banner: String?
+    var bannerScale = 1.0
+    /// 每局 3 个小任务（跨局保存）
+    var board: MissionBoard = {
+        let d = UserDefaults.standard
+        guard let a = d.array(forKey: "ripple.missions") as? [Int] else { return .fresh }
+        return MissionBoard(active: a, next: d.integer(forKey: "ripple.missionNext"))
+    }()
+    /// 上一局挂着的任务和其中完成了哪些（结束页用）
+    var lastMissions: [Mission] = []
+    var lastCompleted: Set<Int> = []
     var newRecord = false
     var muted = UserDefaults.standard.bool(forKey: "ripple.muted") {
         didSet { synth.muted = muted; UserDefaults.standard.set(muted, forKey: "ripple.muted") }
@@ -37,6 +47,7 @@ final class GameModel {
     let pond = Pond()
     let synth = Synth()
     let haptics = Haptics()
+    @ObservationIgnored private var work = MissionBoard.fresh   // 局中在画布里更新，再异步同步到 board
     @ObservationIgnored private var last: Date?
     @ObservationIgnored private var bannerToken = 0
     @ObservationIgnored var hold: (x: Double, y: Double, start: Date)?
@@ -57,6 +68,7 @@ final class GameModel {
 
     /// 中途退出：停下这一局，回到选关或首页
     func quit() {
+        if current == nil && pond.running { settleMissions() }
         pond.stop(); hold = nil; banner = nil
         phase = current == nil ? .title : .levels
     }
@@ -69,6 +81,8 @@ final class GameModel {
         pond.start(level: current)
         score = 0; maxLevel = 0; newRecord = false; banner = nil
         goalLine = ""; limitLine = ""
+        board.completedThisRun = []
+        work = board
         updateLines()
         phase = .playing
         if let c = current { flash(c.goalText) }
@@ -81,7 +95,7 @@ final class GameModel {
         pond.update(dt)
         let events = pond.events
         pond.events.removeAll()
-        var newScore: Int?, newMax: Int?, show: String?, ended = false, newCollect: Int?
+        var newScore: Int?, newMax: Int?, show: String?, ended = false, newCollect: Int?, scale = 1.0
         var won: Int?, lost: String?
         for e in events {
             switch e {
@@ -92,7 +106,7 @@ final class GameModel {
             case .wildUse: synth.wildUse(); haptics.merge(level: 6, combo: 1)
             case .merge(let l, let c):
                 synth.merge(level: l, combo: c); haptics.merge(level: l, combo: c)
-                if c >= 3 { show = "连击 ×\(c)" }
+                if c >= 3 { show = "连击 ×\(c)"; scale = min(1.7, 0.9 + Double(c) * 0.06) }
                 if l < Palette.names.count && l > collected && l > (newCollect ?? 0) { newCollect = l }
             case .moon: synth.moon(); haptics.moon()
             case .bump(let v): synth.bump(v); haptics.bump(v)
@@ -102,24 +116,36 @@ final class GameModel {
             case .lost(let r): synth.over(); haptics.over(); lost = r
             }
         }
-        if pond.score != score { newScore = pond.score }
         if pond.maxLevel != maxLevel { newMax = pond.maxLevel }
         if let n = newCollect {
             // 第一次合出这个颜色：比连击更重要，覆盖提示
             show = "第一次合出「\(Palette.names[n])」！"
             synth.moon(); haptics.moon()
         }
+        // 任务
+        var missionsChanged = false
+        if current == nil && pond.running {
+            for m in work.check(pond.stats) {
+                pond.addBonus(m.bonus)
+                show = "任务完成：\(m.text)  +\(m.bonus)"; scale = 1
+                synth.wildUse(); haptics.moon()
+                missionsChanged = true
+            }
+        }
+        if pond.score != score { newScore = pond.score }
         let (g, l) = lines()
         let linesChanged = g != goalLine || l != limitLine
         guard newScore != nil || newMax != nil || show != nil || ended || newCollect != nil
-                || won != nil || lost != nil || linesChanged else { return }
+                || won != nil || lost != nil || linesChanged || missionsChanged else { return }
         let finalScore = pond.score
+        let boardNow = work
         DispatchQueue.main.async { [self] in
             if let s = newScore { score = s }
             if let m = newMax { maxLevel = m }
             if linesChanged { goalLine = g; limitLine = l }
             if let n = newCollect, n > collected { collected = n; UserDefaults.standard.set(n, forKey: "ripple.collected") }
-            if let s = show { flash(s) }
+            if missionsChanged { board = boardNow }
+            if let s = show { bannerScale = scale; flash(s) }
             if ended { finish(finalScore) }
             if let s = won { finishLevel(stars: s) }
             if let r = lost { loseReason = r; after { self.phase = .lost } }
@@ -173,11 +199,22 @@ final class GameModel {
 
     private func finish(_ final: Int) {
         score = final
+        settleMissions()
         if final > best {
             best = final; newRecord = true
             UserDefaults.standard.set(best, forKey: "ripple.best")
         }
         after { self.phase = .over }
+    }
+
+    /// 结算任务：记下这局的，再把完成的换成新任务
+    private func settleMissions() {
+        lastMissions = work.missions
+        lastCompleted = work.completedThisRun
+        work.endRun()
+        board = work
+        UserDefaults.standard.set(board.active, forKey: "ripple.missions")
+        UserDefaults.standard.set(board.next, forKey: "ripple.missionNext")
     }
 
     private func finishLevel(stars s: Int) {
