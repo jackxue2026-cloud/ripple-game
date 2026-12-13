@@ -33,6 +33,7 @@ final class Drop {
     var age: Double = 0
     var dead = false
     var wild = false       // 彩虹滴：碰到任何颜色都让它升一级
+    var rock = false       // 石头：推不动、不合成
     var hitBy = Set<Int>()
     init(id: Int, level: Int, x: Double, y: Double, r: Double, targetR: Double) {
         self.id = id; self.level = level; self.x = x; self.y = y; self.r = r; self.targetR = targetR
@@ -71,6 +72,22 @@ enum PondEvent {
     case bump(speed: Double)
     case newLevel(Int)
     case over
+    case won(stars: Int)
+    case lost(reason: String)
+}
+
+/// 简单的可复现随机数（关卡布局每次一样）
+struct SeededRandom {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed &+ 0x9E3779B97F4A7C15 }
+    mutating func next() -> Double {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        z ^= z >> 31
+        return Double(z >> 11) / Double(1 << 53)
+    }
 }
 
 /// 纯逻辑，不依赖 UIKit/SwiftUI，可以在任何平台跑和测试。
@@ -92,6 +109,23 @@ final class Pond {
     private(set) var shake = 0.0
     var events: [PondEvent] = []
 
+    // 闯关
+    private(set) var level: LevelSpec?      // nil = 无尽模式
+    private(set) var tapsUsed = 0
+    private(set) var made = [Int](repeating: 0, count: Tuning.levels + 1)   // 每一级合出了几颗
+    private var stillTime = 0.0
+    var tapsLeft: Int? { level?.taps.map { max(0, $0 - tapsUsed) } }
+    var timeLeft: Double? { level?.seconds.map { max(0, $0 - time) } }
+    /// 目标进度（已完成, 需要）
+    var goalProgress: (Int, Int) {
+        guard let g = level?.goal else { return (0, 0) }
+        switch g {
+        case .make(let l, let c): return (min(c, made[l...].reduce(0, +)), c)
+        case .score(let n): return (score, n)
+        case .survive: return (Int(time), Int(level?.seconds ?? 0))
+        }
+    }
+
     private var nextID = 0
     private var spawnTimer = 0.0
     private var comboTimer = 0.0
@@ -103,7 +137,7 @@ final class Pond {
         self.width = width; self.height = height
         self.top = top; self.bottom = bottom
         u = min(width, height * 0.62) / 375
-        for d in drops { d.targetR = Tuning.radius(d.level, u: u) }
+        for d in drops where !d.rock { d.targetR = Tuning.radius(d.level, u: u) }
         if first && !running { seedIdle() }
     }
 
@@ -116,19 +150,51 @@ final class Pond {
         }
     }
 
-    func start() {
+    func start(level spec: LevelSpec? = nil) {
         drops = []; waves = []; particles = []; texts = []; events = []
         score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0; wildGiven = false
         maxLevel = 0; charges = Tuning.maxCharges; chargeProgress = 0; shake = 0
-        for _ in 0..<Tuning.startDrops { spawn() }
+        level = spec; tapsUsed = 0; stillTime = 0
+        made = [Int](repeating: 0, count: Tuning.levels + 1)
+        if let spec {
+            setUp(spec)
+        } else {
+            for _ in 0..<Tuning.startDrops { spawn() }
+        }
         for d in drops { d.r = d.targetR }
         events.removeAll()
         running = true
     }
 
+    /// 按关卡摆石头和水滴（同一关每次位置一样）
+    private func setUp(_ spec: LevelSpec) {
+        var rng = SeededRandom(seed: UInt64(spec.id * 7919 + 17))
+        let ph = bottom - top
+        for rk in spec.rocks {
+            let d = make(level: 0, x: rk.x * width, y: top + rk.y * ph, born: false)
+            d.rock = true; d.targetR = u * rk.r; d.r = d.targetR
+        }
+        let list = spec.drops.map { ($0, false) } + Array(repeating: (0, true), count: spec.wilds)
+        for (l, wild) in list {
+            let r = Tuning.radius(l, u: u)
+            var best = (width / 2, top + ph / 2), bestGap = -Double.infinity
+            for _ in 0..<30 {
+                let x = r + 12 + rng.next() * max(1, width - 2 * r - 24)
+                let y = top + r + 12 + rng.next() * max(1, ph - 2 * r - 24)
+                var m = Double.infinity
+                for d in drops { m = min(m, hypot(d.x - x, d.y - y) - d.r - r) }
+                if m > bestGap { bestGap = m; best = (x, y) }
+            }
+            let d = make(level: l, x: best.0, y: best.1, born: false)
+            d.wild = wild
+        }
+    }
+
+    func stop() { running = false; waves = [] }
+
     var fill: Double {
         var a = 0.0
-        for d in drops { a += d.r * d.r }
+        for d in drops where !d.rock { a += d.r * d.r }
         return a * .pi / (width * max(1, bottom - top))
     }
 
@@ -136,8 +202,10 @@ final class Pond {
     func release(x: Double, y: Double, held: Double) {
         guard running else { return }
         let s = min(1, held / Tuning.holdFull)
+        if let left = tapsLeft, left <= 0 { shake = 0.25; events.append(.denied); return }
         guard charges >= 1 else { shake = 0.25; events.append(.denied); return }
         charges -= 1
+        tapsUsed += 1
         nextID += 1
         waves.append(Wave(id: nextID, x: x, y: y, maxRadius: u * (150 + 230 * s), strength: u * (230 + 330 * s), power: s))
         events.append(.ripple(power: s))
@@ -200,18 +268,18 @@ final class Pond {
         } else { chargeProgress = 0 }
 
         // 出生
-        spawnTimer -= dt
+        if level == nil || level?.spawn == true { spawnTimer -= dt }
         if spawnTimer <= 0 {
             spawn()
             if time > 50 && Double.random(in: 0..<1) < min(0.5, (time - 50) / 120) { spawn() }
-            spawnTimer = Tuning.spawnGap(time) * .random(in: 0.8...1.2)
+            spawnTimer = Tuning.spawnGap(time) * (level?.spawnSpeed ?? 1) * .random(in: 0.8...1.2)
         }
 
         // 水波推水滴：波前扫过时给一次冲量，越近越大
         for i in waves.indices {
             waves[i].radius += dt * u * (520 + 220 * waves[i].power)
             let w = waves[i]
-            for d in drops where !d.hitBy.contains(w.id) {
+            for d in drops where !d.rock && !d.hitBy.contains(w.id) {
                 let dx = d.x - w.x, dy = d.y - w.y
                 let dist = max(0.01, hypot(dx, dy))
                 if dist - d.r <= w.radius {
@@ -229,6 +297,7 @@ final class Pond {
         let drag = exp(-Tuning.waterDrag * dt)
         for d in drops {
             d.age += dt; d.phase += dt
+            if d.rock { continue }
             d.r += (d.targetR - d.r) * min(1, dt * 12)
             d.vx *= drag; d.vy *= drag
             d.vx += sin(d.phase * 0.7 + d.y * 0.01) * u * 3 * dt
@@ -252,7 +321,19 @@ final class Pond {
                 let dx = b.x - a.x, dy = b.y - a.y
                 let dist = max(0.01, hypot(dx, dy))
                 let overlap = a.r + b.r - dist
-                if overlap > 0 {
+                if overlap > 0 && (a.rock || b.rock) {
+                    if !(a.rock && b.rock) {
+                        // 石头不动：只把水滴推出去并反弹
+                        let (m, sign) = a.rock ? (b, 1.0) : (a, -1.0)
+                        let nx = dx / dist * sign, ny = dy / dist * sign
+                        m.x += nx * overlap; m.y += ny * overlap
+                        let vn = m.vx * nx + m.vy * ny
+                        if vn < 0 {
+                            m.vx -= 1.6 * vn * nx; m.vy -= 1.6 * vn * ny
+                            if -vn > 60 { events.append(.bump(speed: -vn)) }
+                        }
+                    }
+                } else if overlap > 0 {
                     if a.age > 0.25 && b.age > 0.25 {
                         if a.wild != b.wild { upgrade(a.wild ? b : a, wild: a.wild ? a : b); break }
                         if !a.wild && a.level == b.level { merge(a, b); break }
@@ -281,11 +362,58 @@ final class Pond {
         if comboTimer <= 0 { combo = 0; wildGiven = false }
         if combo >= Tuning.wildComboReward && !wildGiven { wildGiven = true; spawn(forceWild: true) }
 
-        // 危险判定
-        if fill > Tuning.fillLimit { danger += dt } else { danger = max(0, danger - dt * 2) }
-        if danger > Tuning.dangerSeconds { running = false; events.append(.over) }
+        // 危险判定（只在会冒新水滴的模式里）
+        if level == nil || level?.spawn == true {
+            if fill > Tuning.fillLimit { danger += dt } else { danger = max(0, danger - dt * 2) }
+            if danger > Tuning.dangerSeconds {
+                running = false
+                events.append(level == nil ? .over : .lost(reason: "池塘满了"))
+            }
+        }
+        if running, let spec = level { judge(spec, dt) }
         if shake > 0 { shake -= dt }
     }
+
+    /// 闯关：判断过关或失败
+    private func judge(_ spec: LevelSpec, _ dt: Double) {
+        let (done, need) = goalProgress
+        if spec.goal == .survive {
+            if let s = spec.seconds, time >= s { win(spec) }
+            return
+        }
+        if case .score(let target) = spec.goal {
+            // 得分关：打满时间，按最后得分给星
+            if let s = spec.seconds, time >= s { if score >= target { win(spec) } else { lose("分数不够") } }
+            return
+        }
+        if done >= need { win(spec); return }
+        if let s = spec.seconds, time >= s { lose("时间到了"); return }
+        if let left = tapsLeft, left <= 0, waves.isEmpty {
+            // 水波用完，等水滴都停下来再判输（最后一下可能还在滑）
+            let moving = drops.contains { !$0.rock && hypot($0.vx, $0.vy) > 12 * u }
+            stillTime = moving ? 0 : stillTime + dt
+            if stillTime > 0.6 { lose("水波用完了") }
+        }
+    }
+
+    private func win(_ spec: LevelSpec) {
+        running = false
+        var left = 1.0
+        if spec.goal == .survive {
+            left = 1 - fill / Tuning.fillLimit
+        } else if case .score(let target) = spec.goal {
+            let k = Double(score) / Double(target)
+            left = k >= 2 ? 1 : (k >= 1.5 ? 0.3 : 0)
+        } else if let t = spec.taps {
+            left = Double(t - tapsUsed) / Double(t)
+        } else if let s = spec.seconds {
+            left = (s - time) / s
+        }
+        let stars = left >= 0.45 ? 3 : (left >= 0.2 ? 2 : 1)
+        events.append(.won(stars: stars))
+    }
+
+    private func lose(_ why: String) { running = false; events.append(.lost(reason: why)) }
 
     private func tickEffects(_ dt: Double) {
         for k in particles.indices {
@@ -318,6 +446,7 @@ final class Pond {
     /// 在 (x, y) 生出第 l 级水滴（或两颗最高级相消），计分、冲击波、特效
     private func produce(level l: Int, from: Int, x: Double, y: Double, vx: Double, vy: Double, r: Double) {
         combo += 1; comboTimer = Tuning.comboWindow
+        made[min(l, Tuning.levels)] += 1
         let pts = (1 << l) * max(1, combo)
         burst(x: x, y: y, level: from, count: 10 + l * 2)
         if l >= Tuning.levels {

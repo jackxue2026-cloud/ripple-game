@@ -54,6 +54,9 @@ struct GameView: View {
 
                 if model.phase == .title { TitlePanel(model: model).transition(.opacity) }
                 if model.phase == .over { OverPanel(model: model).transition(.opacity) }
+                if model.phase == .levels { LevelsPanel(model: model).transition(.opacity) }
+                if model.phase == .won { WonPanel(model: model).transition(.opacity) }
+                if model.phase == .lost { LostPanel(model: model).transition(.opacity) }
             }
         }
         .onChange(of: scenePhase) { _, p in if p == .active { model.synth.resume() } }
@@ -131,6 +134,7 @@ enum PondPainter {
             if r < 0.5 { continue }
             let body = circle(d.x, d.y, r)
             if d.wild { drawWild(&c, d, r: r, t: t); continue }
+            if d.rock { drawRock(&c, d); continue }
             c.fill(body, with: .radialGradient(
                 Gradient(stops: [.init(color: .white.opacity(0.95), location: 0),
                                  .init(color: Color(hex: hex), location: 0.28),
@@ -196,11 +200,24 @@ enum PondPainter {
             }
         }
 
-        // 池塘有多满
+        // 池塘有多满（只在会冒新水滴的模式里显示）
+        guard pond.level == nil || pond.level?.spawn == true else { return }
         let f = min(1, pond.fill / Tuning.fillLimit), mw = min(160, W * 0.4)
         ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw, height: 3)), with: .color(.white.opacity(0.1)))
         let fc: Color = f > 0.85 ? Color(hex: Palette.warn) : f > 0.65 ? Color(hex: Palette.accent) : .white.opacity(0.7)
         ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw * f, height: 3)), with: .color(fc))
+    }
+
+    /// 石头：哑光灰色，带一点青苔
+    private static func drawRock(_ c: inout GraphicsContext, _ d: Drop) {
+        let r = d.r
+        let body = circle(d.x, d.y, r)
+        c.fill(body, with: .radialGradient(
+            Gradient(colors: [Color(hex: 0x9AA7A6), Color(hex: 0x5E6B6B), Color(hex: 0x3A4546)]),
+            center: CGPoint(x: d.x - r * 0.3, y: d.y - r * 0.35), startRadius: 0, endRadius: r * 1.2))
+        c.fill(Path(ellipseIn: CGRect(x: d.x - r * 0.15, y: d.y + r * 0.25, width: r * 0.7, height: r * 0.35)),
+               with: .color(Color(hex: 0x6E9E6A, alpha: 0.35)))
+        c.stroke(body, with: .color(.black.opacity(0.25)), lineWidth: 1.5)
     }
 
     /// 彩虹滴：旋转的彩虹色 + 外圈光晕
@@ -235,29 +252,57 @@ private struct HUD: View {
         VStack {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(model.score)")
-                        .font(.system(size: 44, weight: .semibold, design: .rounded))
-                        .contentTransition(.numericText())
-                        .animation(.snappy, value: model.score)
-                    if model.maxLevel > 0 {
-                        Text("最大：\(Palette.names[model.maxLevel])").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                    if model.current != nil {
+                        Text(model.goalLine)
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            .contentTransition(.numericText())
+                        Text(model.limitLine)
+                            .font(.system(size: 15, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(dim)
+                    } else {
+                        Text("\(model.score)")
+                            .font(.system(size: 44, weight: .semibold, design: .rounded))
+                            .contentTransition(.numericText())
+                            .animation(.snappy, value: model.score)
+                        if model.maxLevel > 0 {
+                            Text("最大：\(Palette.names[model.maxLevel])").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                        }
                     }
                 }
-                .opacity(model.phase == .title ? 0 : 1)
+                .opacity(model.phase == .playing || model.phase == .over ? 1 : 0)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 6) {
-                    Button { model.muted.toggle() } label: {
-                        Image(systemName: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 16)).frame(width: 40, height: 40)
-                            .background(.white.opacity(0.08), in: Circle())
+                    HStack(spacing: 8) {
+                        if model.phase == .playing {
+                            RoundIcon(name: "xmark") {
+                                withAnimation(.easeOut(duration: 0.3)) { model.quit() }
+                            }
+                            .accessibilityLabel("退出")
+                        }
+                        RoundIcon(name: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { model.muted.toggle() }
+                            .opacity(model.muted ? 0.5 : 1)
+                            .accessibilityLabel(model.muted ? "打开声音" : "关闭声音")
                     }
-                    .foregroundStyle(.white.opacity(model.muted ? 0.5 : 1))
-                    .accessibilityLabel(model.muted ? "打开声音" : "关闭声音")
-                    Text("最高 \(model.best)").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                    if model.current == nil {
+                        Text("最高 \(model.best)").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+                    }
                 }
             }
             .padding(.horizontal, 20)
             Spacer()
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+private struct RoundIcon: View {
+    let name: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 16, weight: .semibold)).frame(width: 40, height: 40)
+                .background(.white.opacity(0.08), in: Circle())
         }
         .foregroundStyle(.white)
     }
@@ -314,6 +359,137 @@ private struct BigButton: View {
     }
 }
 
+private struct TextButton: View {
+    let title: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 17, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8)).frame(minHeight: 44).padding(.horizontal, 16)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct StarRow: View {
+    let count: Int
+    var size: CGFloat = 14
+    var body: some View {
+        HStack(spacing: size * 0.25) {
+            ForEach(0..<3, id: \.self) { i in
+                Image(systemName: i < count ? "star.fill" : "star")
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(i < count ? Color(hex: Palette.accent) : .white.opacity(0.3))
+            }
+        }
+    }
+}
+
+private struct LevelsPanel: View {
+    let model: GameModel
+    private let cols = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12), count: 3)
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial).opacity(0.9)
+            Color(red: 0.02, green: 0.13, blue: 0.16).opacity(0.45)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack {
+                        Button { withAnimation(.easeOut(duration: 0.3)) { model.phase = .title } } label: {
+                            Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("返回")
+                        Text("闯关").font(.system(size: 28, weight: .semibold, design: .rounded))
+                        Spacer()
+                        Label("\(model.totalStars) / \(Chapters.all.count * 3)", systemImage: "star.fill")
+                            .font(.system(size: 15, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color(hex: Palette.accent))
+                    }
+                    ForEach(Chapters.names.indices, id: \.self) { ch in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("第 \(ch + 1) 章 · \(Chapters.names[ch])")
+                                .font(.system(size: 15, weight: .medium, design: .rounded)).foregroundStyle(dim)
+                            LazyVGrid(columns: cols, spacing: 12) {
+                                ForEach(Chapters.all.filter { $0.id / 6 == ch }, id: \.id) { lv in
+                                    LevelCell(model: model, spec: lv)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 12)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+private struct LevelCell: View {
+    let model: GameModel
+    let spec: LevelSpec
+    var body: some View {
+        let open = model.unlocked(spec.id)
+        Button {
+            if open { withAnimation(.easeOut(duration: 0.3)) { model.startLevel(spec.id) } }
+        } label: {
+            VStack(spacing: 6) {
+                if open {
+                    Text("\(spec.id + 1)").font(.system(size: 26, weight: .semibold, design: .rounded))
+                    Text(spec.title).font(.system(size: 12, design: .rounded)).foregroundStyle(dim).lineLimit(1)
+                    StarRow(count: model.stars[spec.id], size: 11)
+                } else {
+                    Image(systemName: "lock.fill").font(.system(size: 20)).foregroundStyle(.white.opacity(0.35))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 96)
+            .background(.white.opacity(open ? 0.1 : 0.04), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!open)
+    }
+}
+
+private struct WonPanel: View {
+    let model: GameModel
+    var body: some View {
+        Panel {
+            Text("过关！").font(.system(size: 48, weight: .semibold, design: .rounded))
+            StarRow(count: model.lastStars, size: 34)
+            if let c = model.current {
+                Text("第 \(c.id + 1) 关 · \(c.title)").font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
+            }
+            if model.lastStars < 3 {
+                Text(model.current?.taps != nil ? "少用几次水波，就能拿更多星" : "分数更高、池塘更空，就能拿更多星")
+                    .font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+            }
+            if model.hasNext {
+                BigButton(title: "下一关") { withAnimation(.easeOut(duration: 0.3)) { model.nextLevel() } }
+            } else {
+                Text("全部通关了！").font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color(hex: Palette.accent)).padding(.top, 8)
+            }
+            HStack {
+                TextButton(title: "再玩一次") { withAnimation(.easeOut(duration: 0.3)) { model.retry() } }
+                TextButton(title: "选关") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .levels } }
+            }
+        }
+    }
+}
+
+private struct LostPanel: View {
+    let model: GameModel
+    var body: some View {
+        Panel {
+            Text(model.loseReason).font(.system(size: 34, weight: .semibold, design: .rounded))
+            if let c = model.current {
+                Text("第 \(c.id + 1) 关 · \(c.goalText)").font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
+            }
+            BigButton(title: "再试一次") { withAnimation(.easeOut(duration: 0.3)) { model.retry() } }
+            TextButton(title: "选关") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .levels } }
+        }
+    }
+}
+
 private struct TitlePanel: View {
     let model: GameModel
     var body: some View {
@@ -330,7 +506,8 @@ private struct TitlePanel: View {
                 Text("已收集 \(model.collected + 1) / \(Palette.colors.count) 种颜色").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
             }
             .padding(.top, 4)
-            BigButton(title: "开始") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
+            BigButton(title: "闯关") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .levels } }
+            TextButton(title: "无尽模式 · 最高 \(model.best)") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
         }
     }
 }
@@ -350,6 +527,7 @@ private struct OverPanel: View {
             }
             Text("颜色收集 \(model.collected + 1) / \(Palette.colors.count)").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
             BigButton(title: "再来一局") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
+            TextButton(title: "回首页") { withAnimation(.easeOut(duration: 0.3)) { model.phase = .title } }
         }
     }
 }

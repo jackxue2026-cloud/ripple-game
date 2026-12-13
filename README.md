@@ -15,12 +15,14 @@ iPhone 原生 App（Swift + SwiftUI，iOS 18 起），声音实时合成，带�
 | 文件 | 内容 |
 |---|---|
 | `Ripple/Game/Pond.swift` | 全部游戏规则和物理（纯逻辑，不依赖界面）。**调难度、手感改最上面的 `Tuning`** |
+| `Ripple/Game/Levels.swift` | 18 个关卡的设定（目标、水波次数、时间、石头位置）。**改关卡难度改这里** |
 | `Ripple/Game/Palette.swift` | 9 级水滴的颜色和名字 |
 | `Ripple/UI/GameModel.swift` | 把游戏逻辑接到界面、声音、震动 |
 | `Ripple/UI/GameView.swift` | 画面（SwiftUI Canvas 每帧绘制）、标题页、结束页 |
 | `Ripple/Feedback/Synth.swift` | 音效：AVAudioEngine 实时合成，没有音频文件 |
 | `Ripple/Feedback/Haptics.swift` | 震动 |
 | `tools/pond_sim/main.swift` | 自动乱点试玩 20 局，看一局能撑多久（调难度用） |
+| `tools/level_sim/main.swift` | 自动闯关机器人，每关试 30 次，打印过关率、星数、用了几次水波 |
 
 跑自动试玩（Mac 或 Linux 装了 Swift 就行）：
 
@@ -33,3 +35,4 @@ swiftc -O Ripple/Game/*.swift tools/pond_sim/main.swift -o /tmp/pond_sim && /tmp
 ## 更新记录
 
 - **第一批可玩性**：合成冲击波（合成时推开周围水滴，可能撞出连锁合成）；彩虹滴（碰到谁谁升一级，20 秒后偶尔出现，连击 6 次也奖励一颗）；颜色收集（标题页显示历史上合到过的颜色，第一次合出新颜色时庆祝）。参数在 `Tuning` 里：`comboWindow`、`wildChance`、`wildComboReward`、`shockStrength`、`shockRadius`。
+- **第二批：闯关模式**：首页分「闯关」和「无尽模式」。18 关分 3 章（学会推 / 石头 / 彩虹），目标有「合出几颗某色」「限时得分」「撑过多久」；有的关限水波次数，有的限时间；过关按剩余次数、得分或池塘空不空给 1–3 星，过一关解锁下一关。新障碍石头：推不动、不能合成、水滴撞上会弹开。
