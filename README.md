@@ -4,6 +4,8 @@
 
 iPhone 原生 App（Swift + SwiftUI，iOS 18 起），声音实时合成，带震动。
 
+**完整玩法、数值和做过的决定见 [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md)。**
+
 ## 装到 iPhone 上
 
 用 Xcode 打开 `Ripple.xcodeproj`，Signing 里选你的 Apple ID，连上 iPhone 按 ⌘R。详细步骤（给 Codex）见 [docs/CODEX_BUILD.md](docs/CODEX_BUILD.md)。
