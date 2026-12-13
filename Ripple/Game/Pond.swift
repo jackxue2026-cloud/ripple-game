@@ -10,9 +10,12 @@ enum Tuning {
     static let holdFull = 0.7             // 按住 0.7 秒水波最大
     static let waterDrag = 1.6            // 水的阻力（越大停得越快）
     static let startDrops = 9
+    static let slowmoLevel = 4            // 合出这一级或以上时画面放慢一瞬
+    static let slowmoTime = 0.35          // 放慢多久（真实秒）
+    static let slowmoRate = 0.35          // 放慢到几倍速
     static let comboWindow = 0.7          // 两次合成间隔小于这个秒数算连击
-    static let wildChance = 0.02          // 20 秒后每次出生有 2% 是彩虹滴
-    static let wildComboReward = 6        // 一串连击达到 6 次，奖励一颗彩虹滴
+    static let wildChance = 0.012         // 20 秒后每次出生有 1.2% 是彩虹滴
+    static let wildComboReward = 8        // 一串连击达到 8 次，奖励一颗彩虹滴
     /// 合成冲击波：第 l 级合成时推开周围水滴的力度和范围（u 倍）
     static func shockStrength(_ l: Int) -> Double { 120 + 25 * Double(l) }
     static func shockRadius(_ l: Int) -> Double { 70 + 12 * Double(l) }
@@ -107,6 +110,9 @@ final class Pond {
     private(set) var charges = Tuning.maxCharges
     private(set) var chargeProgress = 0.0
     private(set) var shake = 0.0
+    private(set) var flash = 0.0            // 大合成时的全屏闪光（0…1）
+    private(set) var slowmo = 0.0           // 慢动作剩余（真实秒）
+    private(set) var stats = RunStats()
     var events: [PondEvent] = []
 
     // 闯关
@@ -154,6 +160,7 @@ final class Pond {
         drops = []; waves = []; particles = []; texts = []; events = []
         score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0; wildGiven = false
         maxLevel = 0; charges = Tuning.maxCharges; chargeProgress = 0; shake = 0
+        flash = 0; slowmo = 0; stats = RunStats()
         level = spec; tapsUsed = 0; stillTime = 0
         made = [Int](repeating: 0, count: Tuning.levels + 1)
         if let spec {
@@ -190,6 +197,9 @@ final class Pond {
         }
     }
 
+    /// 任务奖励分
+    func addBonus(_ n: Int) { score += n; stats.score = score }
+
     func stop() { running = false; waves = [] }
 
     var fill: Double {
@@ -213,8 +223,13 @@ final class Pond {
 
     func update(_ dt: Double) {
         if running {
+            // 慢动作：按真实时间倒数，游戏时间放慢
+            var gdt = dt
+            if slowmo > 0 { slowmo -= dt; gdt *= Tuning.slowmoRate }
+            if flash > 0 { flash = max(0, flash - dt * 2.5) }
             let n = 2
-            for _ in 0..<n { step(dt / Double(n)) }
+            for _ in 0..<n { step(gdt / Double(n)) }
+            stats.score = score; stats.maxLevel = maxLevel; stats.time = time
         } else {
             for d in drops {
                 d.phase += dt
@@ -433,6 +448,7 @@ final class Pond {
         wild.dead = true; target.dead = true
         burst(x: wild.x, y: wild.y, level: -1, count: 14)
         events.append(.wildUse(level: target.level + 1))
+        stats.wildUses += 1
         produce(level: target.level + 1, from: target.level, x: target.x, y: target.y, vx: target.vx, vy: target.vy, r: target.r)
     }
 
@@ -446,9 +462,11 @@ final class Pond {
     /// 在 (x, y) 生出第 l 级水滴（或两颗最高级相消），计分、冲击波、特效
     private func produce(level l: Int, from: Int, x: Double, y: Double, vx: Double, vy: Double, r: Double) {
         combo += 1; comboTimer = Tuning.comboWindow
+        stats.merges += 1; stats.bestCombo = max(stats.bestCombo, combo)
+        if l >= Tuning.slowmoLevel { slowmo = Tuning.slowmoTime; flash = min(1, 0.35 + Double(l - Tuning.slowmoLevel) * 0.15) }
         made[min(l, Tuning.levels)] += 1
         let pts = (1 << l) * max(1, combo)
-        burst(x: x, y: y, level: from, count: 10 + l * 2)
+        burst(x: x, y: y, level: from, count: 10 + l * 2 + (l >= Tuning.slowmoLevel ? 20 : 0))
         if l >= Tuning.levels {
             // 两颗最高级相碰：一起消失，大奖励
             score += pts * 4; shake = 0.4
