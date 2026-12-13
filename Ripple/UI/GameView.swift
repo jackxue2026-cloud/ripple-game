@@ -130,6 +130,7 @@ enum PondPainter {
             let r = d.r * (1 + 0.025 * sin(d.phase * 3))
             if r < 0.5 { continue }
             let body = circle(d.x, d.y, r)
+            if d.wild { drawWild(&c, d, r: r, t: t); continue }
             c.fill(body, with: .radialGradient(
                 Gradient(stops: [.init(color: .white.opacity(0.95), location: 0),
                                  .init(color: Color(hex: hex), location: 0.28),
@@ -202,6 +203,23 @@ enum PondPainter {
         ctx.fill(Path(CGRect(x: W / 2 - mw / 2, y: pond.top - 10, width: mw * f, height: 3)), with: .color(fc))
     }
 
+    /// 彩虹滴：旋转的彩虹色 + 外圈光晕
+    private static func drawWild(_ c: inout GraphicsContext, _ d: Drop, r: Double, t: Double) {
+        let center = CGPoint(x: d.x, y: d.y)
+        c.drawLayer { l in
+            l.blendMode = .plusLighter
+            l.fill(circle(d.x, d.y, r * 2.1), with: .radialGradient(
+                Gradient(colors: [.white.opacity(0.22 + 0.1 * sin(t * 4)), .clear]),
+                center: center, startRadius: r * 0.7, endRadius: r * 2.1))
+        }
+        let rainbow = Palette.colors.prefix(7).map { Color(hex: $0) } + [Color(hex: Palette.colors[0])]
+        c.fill(circle(d.x, d.y, r), with: .conicGradient(Gradient(colors: rainbow), center: center, angle: .radians(t * 2)))
+        c.fill(circle(d.x, d.y, r), with: .radialGradient(
+            Gradient(colors: [.white.opacity(0.85), .white.opacity(0.1), .clear]),
+            center: CGPoint(x: d.x - r * 0.35, y: d.y - r * 0.4), startRadius: 0, endRadius: r * 1.1))
+        c.stroke(circle(d.x, d.y, r), with: .color(.white.opacity(0.7)), lineWidth: 1.5)
+    }
+
     private static func circle(_ x: Double, _ y: Double, _ r: Double) -> Path {
         Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
     }
@@ -247,13 +265,18 @@ private struct HUD: View {
 
 private struct Dots: View {
     let upTo: Int
+    var lit: Int? = nil      // 给了就只点亮到这一级，后面的显示成空心圈（还没收集到）
     var body: some View {
         HStack(spacing: 10) {
             ForEach(0...upTo, id: \.self) { l in
-                Circle()
-                    .fill(RadialGradient(colors: [.white.opacity(0.9), Color(hex: Palette.colors[l]), Color(hex: Palette.colors[l], shade: -0.28)],
-                                         center: UnitPoint(x: 0.3, y: 0.28), startRadius: 0, endRadius: 10))
-                    .frame(width: 16, height: 16)
+                if l <= (lit ?? upTo) {
+                    Circle()
+                        .fill(RadialGradient(colors: [.white.opacity(0.9), Color(hex: Palette.colors[l]), Color(hex: Palette.colors[l], shade: -0.28)],
+                                             center: UnitPoint(x: 0.3, y: 0.28), startRadius: 0, endRadius: 10))
+                        .frame(width: 16, height: 16)
+                } else {
+                    Circle().stroke(.white.opacity(0.25), lineWidth: 1.2).frame(width: 15, height: 15)
+                }
             }
         }
     }
@@ -301,8 +324,12 @@ private struct TitlePanel: View {
                 Text("让**同色**水滴撞在一起，\n就会合成更大的一颗。")
             }
             .font(.system(size: 17, design: .rounded)).foregroundStyle(dim)
-            Dots(upTo: Palette.colors.count - 1)
-            Text("按住久一点，水波更大。别让池塘挤满。").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+            Text("按住久一点，水波更大。别让池塘挤满。\n彩虹滴碰到谁，谁就升一级。").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
+            VStack(spacing: 6) {
+                Dots(upTo: Palette.colors.count - 1, lit: model.collected)
+                Text("已收集 \(model.collected + 1) / \(Palette.colors.count) 种颜色").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
+            }
+            .padding(.top, 4)
             BigButton(title: "开始") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
         }
     }
@@ -321,6 +348,7 @@ private struct OverPanel: View {
                 Text("合到了").font(.system(size: 14, design: .rounded)).foregroundStyle(dim)
                 Dots(upTo: model.maxLevel)
             }
+            Text("颜色收集 \(model.collected + 1) / \(Palette.colors.count)").font(.system(size: 13, design: .rounded)).foregroundStyle(dim)
             BigButton(title: "再来一局") { withAnimation(.easeOut(duration: 0.3)) { model.start() } }
         }
     }

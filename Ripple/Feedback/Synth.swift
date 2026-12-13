@@ -87,5 +87,9 @@ final class Synth {
     func moon() { for (i, k) in [0.0, 4, 7, 12, 16].enumerated() { tone(523 * pow(2, k / 12), 1.2, vol: 0.16, delay: Double(i) * 0.07) } }
     func over() { for (i, k) in [12.0, 7, 4, 0].enumerated() { tone(392 * pow(2, k / 12), 0.6, vol: 0.15, delay: Double(i) * 0.13) } }
     func spawn() { tone(.random(in: 1400...1700), 0.08, vol: 0.035) }
+    /// 彩虹滴出现：一串上行的小铃声
+    func wildSpawn() { for i in 0..<4 { tone(note(5 + i * 2), 0.25, vol: 0.06, triangle: true, delay: Double(i) * 0.05) } }
+    /// 彩虹滴用掉：闪亮的和弦
+    func wildUse() { for (i, k) in [0.0, 7, 12, 19].enumerated() { tone(784 * pow(2, k / 12), 0.6, vol: 0.1, delay: Double(i) * 0.03) } }
     func denied() { tone(140, 0.1, vol: 0.08) }
 }
