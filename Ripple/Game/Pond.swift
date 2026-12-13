@@ -16,6 +16,14 @@ enum Tuning {
     static let comboWindow = 0.7          // 两次合成间隔小于这个秒数算连击
     static let wildChance = 0.012         // 20 秒后每次出生有 1.2% 是彩虹滴
     static let wildComboReward = 8        // 一串连击达到 8 次，奖励一颗彩虹滴
+    // 漩涡道具
+    static let vortexFirst = 25.0         // 开局多少秒后才会出现
+    static let vortexGap = 30.0...40.0    // 两个漩涡之间隔多久
+    static let vortexLife = 12.0          // 没点的话多久后消失
+    static let vortexDuration = 2.5       // 点开后转多久
+    static let vortexRadius = 150.0       // 卷入范围（u 倍）
+    static let vortexPull = 900.0         // 向心力（u 倍，每秒加速度）
+    static let vortexSwirl = 500.0        // 旋转力
     /// 合成冲击波：第 l 级合成时推开周围水滴的力度和范围（u 倍）
     static func shockStrength(_ l: Int) -> Double { 120 + 25 * Double(l) }
     static func shockRadius(_ l: Int) -> Double { 70 + 12 * Double(l) }
@@ -37,6 +45,7 @@ final class Drop {
     var dead = false
     var wild = false       // 彩虹滴：碰到任何颜色都让它升一级
     var rock = false       // 石头：推不动、不合成
+    var vortex = false     // 漩涡道具：能被推着走，点它就开始转
     var hitBy = Set<Int>()
     init(id: Int, level: Int, x: Double, y: Double, r: Double, targetR: Double) {
         self.id = id; self.level = level; self.x = x; self.y = y; self.r = r; self.targetR = targetR
@@ -70,6 +79,10 @@ enum PondEvent {
     case denied
     case merge(level: Int, combo: Int)
     case wildSpawn
+    case vortexSpawn
+    case vortexStart
+    case vortexEnd
+    case vortexFade
     case wildUse(level: Int)
     case moon
     case bump(speed: Double)
@@ -113,6 +126,10 @@ final class Pond {
     private(set) var flash = 0.0            // 大合成时的全屏闪光（0…1）
     private(set) var slowmo = 0.0           // 慢动作剩余（真实秒）
     private(set) var stats = RunStats()
+    /// 正在转的漩涡
+    struct Swirl { var x: Double, y: Double, t: Double = 0 }
+    private(set) var swirls: [Swirl] = []
+    private var vortexTimer = 0.0
     var events: [PondEvent] = []
 
     // 闯关
@@ -143,7 +160,7 @@ final class Pond {
         self.width = width; self.height = height
         self.top = top; self.bottom = bottom
         u = min(width, height * 0.62) / 375
-        for d in drops where !d.rock { d.targetR = Tuning.radius(d.level, u: u) }
+        for d in drops where !d.rock && !d.vortex { d.targetR = Tuning.radius(d.level, u: u) }
         if first && !running { seedIdle() }
     }
 
@@ -161,6 +178,7 @@ final class Pond {
         score = 0; time = 0; spawnTimer = 0.2; danger = 0; combo = 0; comboTimer = 0; wildGiven = false
         maxLevel = 0; charges = Tuning.maxCharges; chargeProgress = 0; shake = 0
         flash = 0; slowmo = 0; stats = RunStats()
+        swirls = []; vortexTimer = Tuning.vortexFirst
         level = spec; tapsUsed = 0; stillTime = 0
         made = [Int](repeating: 0, count: Tuning.levels + 1)
         if let spec {
@@ -204,7 +222,7 @@ final class Pond {
 
     var fill: Double {
         var a = 0.0
-        for d in drops where !d.rock { a += d.r * d.r }
+        for d in drops where !d.rock && !d.vortex { a += d.r * d.r }
         return a * .pi / (width * max(1, bottom - top))
     }
 
@@ -212,6 +230,15 @@ final class Pond {
     func release(x: Double, y: Double, held: Double) {
         guard running else { return }
         let s = min(1, held / Tuning.holdFull)
+        // 点到漩涡：原地开始转，不消耗水波
+        if let v = drops.first(where: { $0.vortex && !$0.dead && hypot($0.x - x, $0.y - y) < max($0.r * 1.6, 30 * u) }) {
+            v.dead = true
+            drops.removeAll { $0.dead }
+            swirls.append(Swirl(x: v.x, y: v.y))
+            shake = 0.2
+            events.append(.vortexStart)
+            return
+        }
         if let left = tapsLeft, left <= 0 { shake = 0.25; events.append(.denied); return }
         guard charges >= 1 else { shake = 0.25; events.append(.denied); return }
         charges -= 1
@@ -274,6 +301,22 @@ final class Pond {
         events.append(wild ? .wildSpawn : .spawn)
     }
 
+    private func spawnVortex() {
+        let r = 20 * u
+        var best = (width / 2, (top + bottom) / 2), bestGap = -Double.infinity
+        for _ in 0..<14 {
+            let x = Double.random(in: (r + 30)...max(r + 31, width - r - 30))
+            let y = Double.random(in: (top + r + 30)...max(top + r + 31, bottom - r - 30))
+            var m = Double.infinity
+            for d in drops { m = min(m, hypot(d.x - x, d.y - y) - d.r - r) }
+            if m > bestGap { bestGap = m; best = (x, y) }
+        }
+        let d = make(level: 0, x: best.0, y: best.1, born: true)
+        d.vortex = true; d.targetR = r
+        particles.append(Particle(x: best.0, y: best.1, vx: r * 2.5, vy: 0, life: 0.6, level: -1, size: 0, ring: true))
+        events.append(.vortexSpawn)
+    }
+
     private func step(_ dt: Double) {
         time += dt
         // 水波充能
@@ -289,6 +332,44 @@ final class Pond {
             if time > 50 && Double.random(in: 0..<1) < min(0.5, (time - 50) / 120) { spawn() }
             spawnTimer = Tuning.spawnGap(time) * (level?.spawnSpeed ?? 1) * .random(in: 0.8...1.2)
         }
+
+        // 漩涡道具：隔一段时间冒一个；没人点就慢慢消失
+        if level == nil {
+            vortexTimer -= dt
+            if vortexTimer <= 0 && !drops.contains(where: { $0.vortex }) && swirls.isEmpty {
+                spawnVortex()
+                vortexTimer = .random(in: Tuning.vortexGap)
+            }
+        }
+        for d in drops where d.vortex && d.age > Tuning.vortexLife {
+            d.targetR = 0
+            if d.r < 1 { d.dead = true; events.append(.vortexFade) }
+        }
+        // 正在转的漩涡：把范围内的水滴往中心卷，带一点旋转
+        for k in swirls.indices {
+            swirls[k].t += dt
+            let sw = swirls[k], R = Tuning.vortexRadius * u
+            let ramp = min(1, sw.t / 0.3) * (sw.t > Tuning.vortexDuration - 0.4 ? max(0, (Tuning.vortexDuration - sw.t) / 0.4) : 1)
+            for d in drops where !d.rock && !d.vortex {
+                let dx = sw.x - d.x, dy = sw.y - d.y
+                let dist = max(1, hypot(dx, dy))
+                if dist > R { continue }
+                let f = (1 - dist / R) * ramp
+                let nx = dx / dist, ny = dy / dist
+                d.vx += (nx * Tuning.vortexPull - ny * Tuning.vortexSwirl) * u * f * dt
+                d.vy += (ny * Tuning.vortexPull + nx * Tuning.vortexSwirl) * u * f * dt
+                d.vx *= 1 - 0.8 * f * dt; d.vy *= 1 - 0.8 * f * dt
+            }
+        }
+        for sw in swirls where sw.t >= Tuning.vortexDuration {
+            // 结束时轻轻往外推一圈，免得水滴卡成一团
+            nextID += 1
+            var w = Wave(id: nextID, x: sw.x, y: sw.y, maxRadius: u * 120, strength: u * 140, power: 0)
+            w.fromMerge = true
+            waves.append(w)
+            events.append(.vortexEnd)
+        }
+        swirls.removeAll { $0.t >= Tuning.vortexDuration }
 
         // 水波推水滴：波前扫过时给一次冲量，越近越大
         for i in waves.indices {
@@ -336,7 +417,19 @@ final class Pond {
                 let dx = b.x - a.x, dy = b.y - a.y
                 let dist = max(0.01, hypot(dx, dy))
                 let overlap = a.r + b.r - dist
-                if overlap > 0 && (a.rock || b.rock) {
+                if overlap > 0 && (a.rock || b.rock || a.vortex || b.vortex) && !(a.rock || b.rock) {
+                    // 漩涡道具和水滴只弹开，不合成
+                    let nx = dx / dist, ny = dy / dist
+                    let ma = a.r * a.r, mb = b.r * b.r, tot = ma + mb
+                    a.x -= nx * overlap * mb / tot; a.y -= ny * overlap * mb / tot
+                    b.x += nx * overlap * ma / tot; b.y += ny * overlap * ma / tot
+                    let rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+                    if rv < 0 {
+                        let imp = -1.7 * rv / tot
+                        a.vx -= imp * mb * nx; a.vy -= imp * mb * ny
+                        b.vx += imp * ma * nx; b.vy += imp * ma * ny
+                    }
+                } else if overlap > 0 && (a.rock || b.rock) {
                     if !(a.rock && b.rock) {
                         // 石头不动：只把水滴推出去并反弹
                         let (m, sign) = a.rock ? (b, 1.0) : (a, -1.0)

@@ -91,5 +91,13 @@ final class Synth {
     func wildSpawn() { for i in 0..<4 { tone(note(5 + i * 2), 0.25, vol: 0.06, triangle: true, delay: Double(i) * 0.05) } }
     /// 彩虹滴用掉：闪亮的和弦
     func wildUse() { for (i, k) in [0.0, 7, 12, 19].enumerated() { tone(784 * pow(2, k / 12), 0.6, vol: 0.1, delay: Double(i) * 0.03) } }
+    /// 漩涡出现：两声低低的「咕噜」
+    func vortexSpawn() { tone(320, 0.25, vol: 0.12, to: 180); tone(260, 0.25, vol: 0.1, to: 150, delay: 0.18) }
+    /// 漩涡转起来：一段往上卷的呼啸，持续约 2.5 秒
+    func vortexStart() {
+        tone(110, Tuning.vortexDuration, vol: 0.18, to: 330)
+        tone(165, Tuning.vortexDuration, vol: 0.08, to: 495, triangle: true)
+        for i in 0..<6 { tone(note(2 + i), 0.3, vol: 0.05, triangle: true, delay: 0.3 + Double(i) * 0.35) }
+    }
     func denied() { tone(140, 0.1, vol: 0.08) }
 }
